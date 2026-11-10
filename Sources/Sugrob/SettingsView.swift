@@ -134,14 +134,26 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("ИНСТРУМЕНТ").sectionTitleStyle()
             ToolTiles(selection: $store.preferences.tool)
-            Text(store.preferences.tool.hint)
-                .font(.system(size: 11)).foregroundStyle(Night.secondary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .topLeading)
-                .id(store.preferences.tool)
-                .transition(.opacity)
-                .animation(.easeInOut(duration: 0.18), value: store.preferences.tool)
+            // Высота — по самой длинной подсказке при ширине панели: без пустого хвоста и без прыжков.
+            ZStack(alignment: .topLeading) {
+                ForEach(SnowTool.allCases, id: \.self) { tool in
+                    toolHint(tool.hint).hidden()
+                }
+                toolHint(store.preferences.tool.hint)
+                    .id(store.preferences.tool)
+                    .transition(.opacity)
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .animation(.easeInOut(duration: 0.18), value: store.preferences.tool)
         }
+    }
+
+    private func toolHint(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11)).foregroundStyle(Night.secondary)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private var windSection: some View {
@@ -232,6 +244,15 @@ struct SettingsView: View {
             divider
             SwitchRow(title: "Беречь заряд батареи", symbol: "leaf", isOn: $store.preferences.energyAware)
             divider
+            SwitchRow(title: "Таяние на активном окне", symbol: "drop.degreesign", isOn: $store.preferences.melting)
+            divider
+            SwitchRow(title: "Сосульки", symbol: "thermometer.snowflake", isOn: $store.preferences.icicles)
+            divider
+            SwitchRow(title: "Иней, когда Mac простаивает", symbol: "sparkles", isOn: $store.preferences.frost)
+            divider
+            SwitchRow(title: "Автопауза", subtitle: "Звонки, полный экран, мало заряда",
+                      symbol: "pause.circle", isOn: $store.preferences.autoPause)
+            divider
             SwitchRow(title: "Запускать при входе", symbol: "power",
                       isOn: Binding(get: { store.loginEnabled }, set: { store.setLoginEnabled($0) }))
         }
@@ -265,13 +286,22 @@ struct SettingsView: View {
 
     // MARK: Footer
 
+    private var footerText: String {
+        if let reason = store.autoPausedReason { return reason.footer }
+        return store.economyActive ? "Режим экономии энергии" : "Всё на вашем Mac"
+    }
+
+    private var footerColor: Color {
+        store.autoPausedReason != nil || store.economyActive ? Night.warning : Color(hex: 0x8EF0C4)
+    }
+
     private var footer: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(store.economyActive ? Night.warning : Color(hex: 0x8EF0C4))
+                .fill(footerColor)
                 .frame(width: 5, height: 5)
-                .shadow(color: store.economyActive ? Night.warning : Color(hex: 0x8EF0C4), radius: 2)
-            Text(store.economyActive ? "Режим экономии энергии" : "Всё на вашем Mac")
+                .shadow(color: footerColor, radius: 2)
+            Text(footerText)
                 .font(.system(size: 10)).foregroundStyle(Night.tertiary).lineLimit(1)
             Spacer(minLength: 8)
             Button { NSApp.terminate(nil) } label: {

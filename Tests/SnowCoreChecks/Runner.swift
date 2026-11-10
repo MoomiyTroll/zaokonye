@@ -41,7 +41,7 @@ func expectNil<T>(_ value: T?, file: StaticString = #filePath, line: UInt = #lin
 @main
 enum SnowCoreChecks {
     static func main() {
-        let geometry = GeometryTests(), physics = SnowPhysicsTests()
+        let geometry = GeometryTests(), physics = SnowPhysicsTests(), winter = WinterTests()
         let checks: [(String, () -> Void)] = [
             ("Desktop Dock backdrop with three window sizes", geometry.testDesktopDockBackdropDoesNotHideOrdinaryWindows),
             ("Visible Dock and fullscreen apps", geometry.testVisibleDockAndFullscreenApplicationRemainSurfaces),
@@ -64,7 +64,15 @@ enum SnowCoreChecks {
             ("Disabled accumulation", physics.testNoAccumulationStillLetsSnowfallRun),
             ("Rolling and resting snowball", physics.testRollingGrowsBallAndKeepsItOnSurface),
             ("Hand-built snowman", physics.testThreeHandPlacedBallsBecomeSnowman),
-            ("Clear and mouse capture", physics.testClearRemovesPilesBallsAndCapture)
+            ("Clear and mouse capture", physics.testClearRemovesPilesBallsAndCapture),
+            ("Shaking a window throws snow and balls off", winter.testShakingThrowsDriftOffAndTopplesBalls),
+            ("Dragged window: snow lags and spills", winter.testSteadyDragShiftsSnowToTrailingEdgeAndSpills),
+            ("Icicles grow, are clickable and shatter", winter.testIciclesGrowUnderOldDriftsAndBreak),
+            ("Active window thaws and drips", winter.testActiveWindowThawsAndDrips),
+            ("Thrown snowball splats on the window face", winter.testFlickThrowsBallThatSplatsOnWindowFace),
+            ("Finger groove only while pressed", winter.testFingerCarvesLastingGrooveOnlyWhilePressed),
+            ("Frost creeps, melts and recedes", winter.testFrostCreepsWhenIdleMeltsAndRecedes),
+            ("Living snowman", winter.testSnowmanBlinksAndFacesCursor)
         ]
         let start = Date()
         for (name, body) in checks {

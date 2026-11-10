@@ -49,6 +49,8 @@ final class SettingsStore: ObservableObject {
     @Published var errorMessage: String?
     @Published var loginEnabled: Bool
     @Published var economyActive = false
+    /// Причина автопаузы (звонок, полный экран, мало заряда). Не трогает ручную паузу `paused`.
+    @Published var autoPausedReason: PauseReason?
     var onClear: (() -> Void)?
     var onSeed: (() -> Void)?
     private var saved: AnyCancellable?
@@ -74,6 +76,9 @@ final class SettingsStore: ObservableObject {
         result.frost = preferences.frost
         return result
     }
+
+    /// Снег стоит: вручную или автоматически.
+    var isEffectivelyPaused: Bool { paused || autoPausedReason != nil }
 
     func updateEnergyState() {
         let process = ProcessInfo.processInfo

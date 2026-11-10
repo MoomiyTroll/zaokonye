@@ -2,7 +2,8 @@
 using namespace metal;
 
 // Styles (style.x), see SnowStyle in SnowMesh.swift:
-// 0 flake, 1 snowball, 2 flat, 3 crystal, 4 drift/chunk, 5 contact shadow, 6 coal, 7 carrot, 8 scarf.
+// 0 flake, 1 snowball, 2 flat, 3 crystal, 4 drift/chunk, 5 contact shadow, 6 coal, 7 carrot, 8 scarf,
+// 9 icicle, 10 ice shard, 11 water drop, 12 snowball splat, 13 frost fern stroke, 14 frost haze.
 // Output is premultiplied alpha.
 
 struct SnowVertex {
@@ -41,6 +42,27 @@ static float hash2(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 
 
 static float4 premul(float3 c, float a) { return float4(c * a, a); }
 
+// Integer lattice hash: stable at large pixel coordinates, unlike the sin() hash.
+static float latticeHash(float2 p) {
+    uint2 q = uint2(int2(p) + int2(65536));
+    uint h = (q.x * 1597334677u) ^ (q.y * 3812015801u);
+    h = (h ^ (h >> 15)) * 2246822519u;
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+
+static float valueNoise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float2 u = f * f * (3 - 2 * f);
+    float a = latticeHash(i), b = latticeHash(i + float2(1, 0)), c = latticeHash(i + float2(0, 1)), d = latticeHash(i + float2(1, 1));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// "Over" for premultiplied colours.
+static float4 over(float4 top, float4 bottom) { return top + bottom * (1 - top.a); }
+
+// Faint cool rim so white snow reads on white wallpapers without greying it on dark ones.
+constant float3 kRimInk = float3(0.40, 0.47, 0.56);
+
 // Antialiased coverage of a unit disc in uv space.
 static float discCoverage(float r) {
     float aa = max(fwidth(r), 0.01);
@@ -48,24 +70,32 @@ static float discCoverage(float r) {
 }
 
 static float4 flake(Raster in) {
-    float r = length(in.uv);
+    // The quad is 1.35× the flake (SnowMesh.flakeHalo); r < 1 is the flake itself.
+    float r = length(in.uv) * 1.35;
     float depth = in.style.y;
     float sharp = 1 - smoothstep(0.45, 1.0, r);
     float soft = exp(-r * r * 2.4) * (1 - smoothstep(0.82, 1.0, r)) * 1.15;
     float profile = mix(sharp, soft, depth);
     float3 color = mix(float3(0.80, 0.87, 0.97), float3(1.0), smoothstep(0.15, 0.85, profile));
-    return premul(color, in.color.a * profile);
+    float4 snow = premul(color, in.color.a * profile);
+    // Thin cool rim, only on nearer flakes, offset a hair downwards like a contact shade.
+    float2 q = in.uv * 1.35 - float2(0.0, 0.12);
+    float ring = exp(-pow((length(q) - 0.92) / 0.2, 2.0)) * (1 - smoothstep(1.3, 1.35, r));
+    float rimAlpha = ring * 0.2 * smoothstep(0.15, 0.7, depth) * in.color.a;
+    return over(snow, premul(kRimInk, rimAlpha));
 }
 
 static float4 crystal(Raster in) {
-    float r = length(in.uv);
+    float r = length(in.uv) * 1.35;
     float angle = atan2(in.uv.y, in.uv.x) + in.style.y;
     float arms = pow(abs(cos(angle * 3)), 18.0) * (1 - smoothstep(0.18, 0.92, r));
     float core = 1 - smoothstep(0.08, 0.3, r);
     float glow = exp(-r * r * 4.0) * 0.6;
     float shape = max(max(core, arms * 0.75), glow);
     float3 color = mix(float3(0.82, 0.89, 0.98), float3(1.0), saturate(core + glow));
-    return premul(color, in.color.a * shape * 0.9);
+    float4 snow = premul(color, in.color.a * shape * 0.9);
+    float shade = exp(-pow((r - 0.55) / 0.35, 2.0)) * (1 - smoothstep(1.2, 1.35, r)) * 0.13 * in.color.a;
+    return over(snow, premul(kRimInk, shade));
 }
 
 static float4 snowball(Raster in) {
@@ -109,8 +139,11 @@ static float4 driftBody(Raster in, float time) {
     float occlusion = 1 - smoothstep(0.0, 4.0, -w);
     float3 color = mix(kSnowLit, kSnowDeep, saturate(depthShade * 0.8 + occlusion * 0.45 * saturate(thickness / 5.0)));
     color *= in.color.r;
+    // Pressed snow (finger groove walls) is denser: a touch cooler, with a crisp, narrow crest line.
+    float pressed = in.color.b >= 0 ? saturate(1 - in.color.b) : 0;
+    color = mix(color, color * float3(0.93, 0.96, 1.0), pressed * 0.7);
     // Rim light along the crest.
-    float rim = exp(-max(d, 0.0) / 1.2);
+    float rim = exp(-max(d, 0.0) / mix(1.2, 0.6, pressed));
     color = mix(color, float3(1.0), rim * 0.9);
 
     // Sparse glints that twinkle on the crest.
@@ -196,6 +229,176 @@ static float4 scarf(Raster in) {
     return premul(color, in.color.a * edge * ends);
 }
 
+static float4 icicle(Raster in, float time) {
+    float across = in.uv.x, along = in.uv.y;
+    float L = max(in.color.x, 0.5), hw0 = max(in.color.y, 0.6), seed = in.color.z;
+    // drip < 0 marks a broken, falling icicle: clean snapped root, no bead.
+    float broken = in.color.w < 0 ? 1.0 : 0.0;
+    float drip = max(in.color.w, 0.0);
+    float opacity = in.style.y;
+    float t = saturate(along / L);
+    // Tapering profile with irregular freeze ripples and a flared, snow-fused root.
+    float ripple = 1 + 0.13 * sin(along * 0.85 + seed * 40.0) + 0.07 * sin(along * 2.3 + seed * 13.0);
+    float hw = hw0 * pow(1 - t, 0.8) * ripple + (1 - broken) * hw0 * 0.45 * exp(-max(along, 0.0) / 1.6);
+    float aa = max(fwidth(across), 0.25);
+    float body = (1 - smoothstep(hw - aa, hw + aa, abs(across))) * step(-1.0, along) * (1 - smoothstep(L - 0.4, L + 0.2, along));
+    body *= smoothstep(-1.0, 0.2, along);
+    float n = clamp(across / max(hw, 0.35), -1.0, 1.0);
+    // Ice reads by refraction at its edges: a thin cool outline, a clear body with a deeper core band,
+    // a bright specular streak on the lit (left) side and a glint that slides down now and then.
+    float outline = smoothstep(0.62, 0.95, abs(n));
+    float core = exp(-pow((n + 0.1) / 0.3, 2.0));
+    float spec = exp(-pow((n + 0.48) / 0.14, 2.0)) * (0.7 + 0.3 * sin(along * 0.45 + seed * 9.0));
+    float backRim = exp(-pow((n - 0.78) / 0.1, 2.0));
+    float glintPos = fract(time * 0.11 + seed) * (L + 12.0) - 6.0;
+    float glint = exp(-pow((along - glintPos) / 1.8, 2.0)) * exp(-pow((n + 0.45) / 0.3, 2.0));
+    float rings = 1 + 0.07 * sin(along * 1.7 + seed * 20.0);
+    float3 clear = float3(0.80, 0.90, 1.0) * rings;
+    float3 deep = float3(0.36, 0.52, 0.72);
+    float3 edgeInk = float3(0.52, 0.66, 0.84);
+    float3 color = mix(clear, deep, core * 0.45);
+    color = mix(color, edgeInk, outline * 0.8);
+    color = mix(color, float3(1.0), saturate(spec * 0.95 + backRim * 0.55 + glint));
+    float frostRoot = (1 - smoothstep(0.5, 3.5, along)) * (1 - broken);
+    color = mix(color, float3(0.94, 0.96, 1.0), frostRoot * 0.8);
+    float alpha = body * (0.2 + 0.5 * outline + 0.25 * core + 0.65 * spec + 0.35 * backRim + 0.5 * glint + 0.5 * frostRoot);
+    // Water bead at the tip: clear sphere with a dark refraction rim and a sharp highlight.
+    float dr = 0.55 + drip * 1.35;
+    float2 dp = float2(across, along - (L + dr * 0.55));
+    float dl = length(dp) / dr;
+    float daa = max(fwidth(dl), 0.04);
+    float bead = (1 - smoothstep(1 - daa, 1 + daa, dl)) * step(0.02, drip);
+    float2 hp = dp / dr - float2(-0.35, -0.35);
+    float beadSpec = exp(-dot(hp, hp) / 0.06);
+    float3 beadColor = mix(float3(0.55, 0.68, 0.84), float3(1.0), saturate(beadSpec + 0.25));
+    float3 beadBody = mix(float3(0.78, 0.88, 0.98), float3(0.36, 0.5, 0.68), smoothstep(0.5, 1.0, dl));
+    beadColor = mix(beadBody, float3(1.0), beadSpec);
+    float beadAlpha = bead * (0.42 + 0.4 * smoothstep(0.55, 1.0, dl) + 0.6 * beadSpec);
+    float4 ice = premul(min(color, float3(1.0)), saturate(alpha));
+    return over(premul(beadColor, beadAlpha), ice) * opacity;
+}
+
+static float4 shard(Raster in, float time) {
+    float seed = in.style.y;
+    float2 uv = in.uv * 2.4;
+    // Thin splinter, about three times longer than wide.
+    float d = abs(uv.x) * 0.9 + abs(uv.y) * 2.4;
+    float aa = max(fwidth(d), 0.05);
+    float shape = 1 - smoothstep(1 - aa, 1 + aa, d);
+    float facet = uv.x + uv.y * 0.4 > 0 ? 1.0 : 0.55;
+    float twinkle = pow(max(sin(time * 13.0 + seed * 41.0), 0.0), 10.0);
+    float r = length(in.uv);
+    float star = (exp(-abs(in.uv.x) * 14.0 - abs(in.uv.y) * 2.2) + exp(-abs(in.uv.y) * 14.0 - abs(in.uv.x) * 2.2))
+               * twinkle * (1 - smoothstep(0.7, 1.0, r));
+    float3 color = mix(float3(0.70, 0.84, 1.0), float3(1.0), facet * 0.7 + twinkle * 0.3);
+    float alpha = shape * (0.22 + 0.4 * facet + 0.4 * twinkle) + star * 0.9;
+    return premul(color, saturate(alpha) * in.color.a);
+}
+
+static float4 waterDrop(Raster in) {
+    float u = in.uv.x, v = in.uv.y;           // in drop radii; v < 0 towards the tail
+    float tail = max(in.color.x, 0.0);
+    float head = length(float2(u, v));
+    float k = saturate(-v / max(tail, 0.01));
+    float halfWidth = 0.8 * pow(1 - k, 1.4);
+    float streak = (v < 0 && v > -tail) ? abs(u) / max(halfWidth, 0.001) : 2.0;
+    float shapeD = min(head, streak);
+    float aa = max(fwidth(shapeD), 0.05);
+    float shape = 1 - smoothstep(1 - aa, 1 + aa, shapeD);
+    // Clear water: dark refracted rim, light core, crisp highlight on the head.
+    float rim = smoothstep(0.45, 1.0, shapeD);
+    float2 hp = float2(u, v) - float2(-0.32, -0.38);
+    float spec = exp(-dot(hp, hp) / 0.05) * step(-0.2, v);
+    // Light caustic on the lower side of the head, opposite the highlight.
+    float2 cp = float2(u, v) - float2(0.25, 0.45);
+    float caustic = exp(-dot(cp, cp) / 0.08) * step(0.0, v);
+    float3 color = mix(float3(0.82, 0.90, 0.98), float3(0.24, 0.34, 0.47), rim * 0.6);
+    color = mix(color, float3(1.0), saturate(spec + caustic * 0.6));
+    float alpha = shape * (0.3 + 0.45 * rim + 0.8 * spec + 0.35 * caustic) * mix(1.0, 0.5, k);
+    return premul(color, saturate(alpha) * in.color.a);
+}
+
+static float4 splat(Raster in) {
+    float seed = in.color.x, smear = in.color.y, angle = in.color.z;
+    float2 p = in.uv;
+    float r = length(p);
+    float a = atan2(p.y, p.x) + angle;
+    // Pancake of packed snow: ragged lobed outline, a raised crown near the rim, a few thrown
+    // splash tongues and flung clumps.
+    float edge = 0.72 + 0.09 * sin(a * 5.0 + seed * 21.0) + 0.06 * sin(a * 8.0 + seed * 7.0)
+               + 0.035 * sin(a * 15.0 + seed * 3.0) + 0.025 * sin(a * 23.0 + seed * 11.0);
+    float sectors = 9.0;
+    float sector = floor((a + 3.1416) / 6.2832 * sectors);
+    float tongueOn = step(0.6, hash1(sector + seed * 31.0));
+    float sectorCenter = (sector + 0.5 + (hash1(sector * 3.7 + seed) - 0.5) * 0.5) / sectors * 6.2832 - 3.1416;
+    float tongueLength = 0.95 + 0.3 * hash1(sector * 1.9 + seed * 2.0);
+    float along = saturate((r - edge * 0.8) / max(tongueLength - edge * 0.8, 0.05));
+    float tongueWidth = mix(0.16, 0.03, along);
+    float lateral = abs(sin(a - sectorCenter)) * r;
+    float aa = max(fwidth(r), 0.012);
+    // Short, blunt splash tongues: the snow squeezed out sideways on impact.
+    float tongue = tongueOn * (1 - smoothstep(tongueWidth * 1.8 - aa, tongueWidth * 1.8 + aa, lateral))
+                 * (1 - smoothstep(edge + 0.12, edge + 0.18, r));
+    float blob = 1 - smoothstep(edge - aa, edge + aa, r);
+    float clumps = 0;
+    for (int i = 0; i < 7; i++) {
+        float fi = float(i);
+        float da = hash1(fi * 7.1 + seed * 13.0) * 6.2832;
+        float dd = 0.98 + hash1(fi * 3.3 + seed * 5.0) * 0.45;
+        float rr = 0.045 + hash1(fi * 9.7 + seed) * 0.07;
+        float dl = length(p - float2(cos(da), sin(da)) * dd);
+        clumps = max(clumps, 1 - smoothstep(rr - aa, rr + aa, dl));
+    }
+    float body = max(max(blob, tongue), clumps);
+    // Wet smear left above while it slides.
+    float smearShape = 0;
+    if (smear > 0.01 && p.y < 0) {
+        float k = saturate(-p.y / max(smear, 0.01));
+        float w = 0.48 * (1 - k * 0.55);
+        smearShape = (1 - smoothstep(w - 0.06, w + 0.06, abs(p.x + 0.05 * sin(p.y * 5.0 + seed * 10.0)))) * (1 - k);
+    }
+    // Height field: thin centre where the ball flattened, a raised crown, thin tongues.
+    float rel = r / max(edge, 0.2);
+    float crown = exp(-pow((rel - 0.78) / 0.16, 2.0));
+    float h = 0.55 + 0.45 * crown - 0.25 * smoothstep(0.9, 1.0, rel);
+    // Light from the upper left: lit inner slope of the crown on the far side, shaded on the near side.
+    float2 dir = r > 0.001 ? p / r : float2(0);
+    float slope = dot(dir, normalize(float2(-0.6, -0.8))) * (rel < 0.78 ? -1.0 : 1.0) * crown;
+    float3 color = mix(float3(0.78, 0.84, 0.92), float3(0.985, 0.99, 1.0), saturate(0.55 + 0.35 * h + 0.35 * slope));
+    float grain = valueNoise(p * 9.0 + seed * 40.0) * 0.6 + hash2(floor(p * 26.0 + seed * 50.0)) * 0.4;
+    color *= 0.95 + grain * 0.07;
+    float alpha = body * mix(0.78, 1.0, saturate(h)) ;
+    alpha *= max(blob, 0.85);
+    float4 snow = premul(min(color, float3(1.0)), alpha);
+    float4 wet = premul(float3(0.82, 0.88, 0.95), smearShape * 0.24);
+    // Soft cool shade off the lower right edge so it reads on light windows.
+    float2 sp = p - float2(0.05, 0.08);
+    float shade = (1 - smoothstep(edge - 0.04, edge + 0.14, length(sp))) * 0.2;
+    float4 result = over(snow, over(wet, premul(kRimInk, shade * (1 - body))));
+    return result * in.color.a;
+}
+
+static float4 frostStroke(Raster in, float4 fragPos, float time) {
+    float hw = max(in.color.x, 0.2);
+    float d = abs(in.uv.y);
+    float aa = max(fwidth(in.uv.y), 0.3);
+    float line = 1 - smoothstep(hw - aa * 0.5, hw + aa, d);
+    float core = exp(-d * d / max(hw * hw * 0.3, 0.05));
+    float2 cell = floor(fragPos.xy / 3.0);
+    float h = hash2(cell);
+    float glitter = step(0.93, h) * pow(max(sin(time * (1.5 + h * 3.0) + h * 40.0), 0.0), 8.0);
+    float3 color = mix(float3(0.80, 0.89, 1.0), float3(1.0), saturate(core * 0.6 + glitter));
+    return premul(color, saturate(line * (0.55 + 0.45 * core) + glitter * line * 0.8) * in.color.a);
+}
+
+static float4 frostHaze(Raster in, float4 fragPos) {
+    float2 p = fragPos.xy / 40.0;
+    float grain = valueNoise(p) * 0.6 + valueNoise(p * 2.3 + 13.0) * 0.4;
+    float crystals = smoothstep(0.5, 0.95, valueNoise(fragPos.xy / 11.0 + 7.0) * 0.6 + valueNoise(fragPos.xy / 4.3) * 0.4);
+    float3 color = mix(float3(0.82, 0.90, 1.0), float3(0.97, 0.99, 1.0), crystals);
+    return premul(color, in.color.a * (0.6 + 0.5 * grain + 0.25 * crystals));
+}
+
 fragment float4 snowFragment(Raster in [[stage_in]], constant float &time [[buffer(0)]]) {
     float style = in.style.x;
     if (style < 0.5) return flake(in);
@@ -206,5 +409,11 @@ fragment float4 snowFragment(Raster in [[stage_in]], constant float &time [[buff
     if (style < 5.5) return contactShadow(in);
     if (style < 6.5) return coal(in);
     if (style < 7.5) return carrot(in);
-    return scarf(in);
+    if (style < 8.5) return scarf(in);
+    if (style < 9.5) return icicle(in, time);
+    if (style < 10.5) return shard(in, time);
+    if (style < 11.5) return waterDrop(in);
+    if (style < 12.5) return splat(in);
+    if (style < 13.5) return frostStroke(in, in.position, time);
+    return frostHaze(in, in.position);
 }

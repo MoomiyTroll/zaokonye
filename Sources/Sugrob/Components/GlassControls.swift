@@ -138,6 +138,7 @@ struct ToolTiles: View {
                             .font(.system(size: 11, weight: selected ? .semibold : .medium))
                             .foregroundStyle(selected ? Night.snow : Night.secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .frame(maxWidth: .infinity).frame(height: 58)
                     .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -167,6 +168,7 @@ struct ToolTiles: View {
 /// Строка с иконкой, подписью в одну строку и переключателем справа.
 struct SwitchRow: View {
     let title: String
+    var subtitle: String? = nil
     let symbol: String
     @Binding var isOn: Bool
 
@@ -176,10 +178,16 @@ struct SwitchRow: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Night.frost)
                 .frame(width: 18)
-            Text(title).font(.system(size: 12)).foregroundStyle(Night.snow).lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 12)).foregroundStyle(Night.snow).lineLimit(1)
+                if let subtitle {
+                    Text(subtitle).font(.system(size: 10)).foregroundStyle(Night.secondary).lineLimit(1)
+                }
+            }
             Spacer(minLength: 8)
             Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch).controlSize(.mini)
         }
-        .frame(height: 28)
+        .frame(height: subtitle == nil ? 28 : 34)
+        .accessibilityElement(children: .combine)
     }
 }

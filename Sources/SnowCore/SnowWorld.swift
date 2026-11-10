@@ -39,7 +39,7 @@ public struct SnowConfiguration: Sendable {
     public var quality: Double = 1
     /// Drifts on the active window slowly thaw and drip.
     public var melting = true
-    /// Icicles grow under long-standing drifts on window bottom edges and the Dock.
+    /// Icicles grow from the top edge of windows and the Dock under long-standing drifts.
     public var icicles = true
     /// Frost creeps in from the screen corners while the Mac is idle.
     public var frost = true
@@ -59,6 +59,21 @@ public struct SnowParticle: Sendable {
 public struct SnowSurface: Sendable {
     public var geometry: SurfaceGeometry
     public var depths: [Double]
+    /// 0 … 1 per bin: snow pressed by the finger tool keeps its shape instead of settling.
+    public internal(set) var packed: [Double]
+    /// Smoothed window velocity, points per second.
+    public internal(set) var velocity = Point()
+    /// Seconds this drift has stood with real snow on it (drives icicles).
+    public internal(set) var age = 0.0
+    /// Decaying count of recent direction reversals.
+    public internal(set) var shake = 0.0
+    var pendingShift = Point()
+    var lastSign = (x: 0, y: 0)
+    var spill = 0.0
+    init(geometry: SurfaceGeometry, depths: [Double]) {
+        self.geometry = geometry; self.depths = depths
+        packed = Array(repeating: 0, count: depths.count)
+    }
     public func height(at x: Double) -> Double? {
         guard let i = geometry.bin(at: x), geometry.exposed[i] else { return nil }
         return geometry.y - depths[i]
@@ -72,6 +87,20 @@ public struct Snowball: Sendable {
     public var velocity = Point()
     public var surfaceID: UInt32?
     public var supportingBall: UInt64?
+    /// In flight after a throw: flies toward the glass and splats.
+    public internal(set) var thrown = false
+    /// 0 … 1 progress of a throw towards the glass.
+    public internal(set) var flight = 0.0
+    /// Snowman head: −1 looks left, 1 looks right; eased so the carrot turns.
+    public internal(set) var facing = 1.0
+    var flightDuration = 0.5
+    var ignoredSurfaceID: UInt32?
+    var ignoreTimer = 0.0
+    /// Perspective shrink while a thrown ball travels away.
+    public var depthScale: Double { thrown ? 1 - 0.3 * flight : 1 }
+    init(id: UInt64, position: Point, radius: Double, surfaceID: UInt32? = nil) {
+        self.id = id; self.position = position; self.radius = radius; self.surfaceID = surfaceID
+    }
 }
 
 struct RandomSource {
@@ -88,25 +117,57 @@ public final class SnowWorld {
     public let width: Double
     public let height: Double
     public var configuration = SnowConfiguration()
-    public private(set) var particles: [SnowParticle] = []
-    public private(set) var surfaces: [SnowSurface] = []
-    public private(set) var balls: [Snowball] = []
+    public internal(set) var particles: [SnowParticle] = []
+    public internal(set) var surfaces: [SnowSurface] = []
+    public internal(set) var balls: [Snowball] = []
     public var chunks: [SnowChunk] { chunkSystem.chunks }
-    public private(set) var elapsed: Double = 0
-    public private(set) var draggingID: UInt64?
-    private var random: RandomSource
-    private let chunkSystem: SnowChunkSystem
+    public internal(set) var elapsed: Double = 0
+    public internal(set) var draggingID: UInt64?
+    /// Frontmost application window; its drift thaws when `configuration.melting` is on.
+    public var activeSurfaceID: UInt32?
+    /// Speeds up icicle ageing and growth (diagnostics, demos). 1 = real time.
+    public var icicleTimeScale = 1.0
+    /// Seconds of no input at all before frost starts to creep in.
+    public var frostDelay = 120.0
+    /// Seconds frost needs to reach its full extent.
+    public var frostGrowthDuration = 60.0
+    public internal(set) var icicles: [Icicle] = []
+    public internal(set) var fallingIcicles: [FallingIcicle] = []
+    public internal(set) var shards: [IceShard] = []
+    public internal(set) var drops: [WaterDrop] = []
+    public internal(set) var splats: [SnowSplat] = []
+    public internal(set) var frostLevel = 0.0
+    public internal(set) var frostSegments: [FrostSegment] = []
+    /// Cursor in this world's coordinates (may lie outside it on another display).
+    public internal(set) var pointer: Point?
+    public internal(set) var carving = false
+    var random: RandomSource
+    var winterRandom: RandomSource
+    let chunkSystem: SnowChunkSystem
     private var birthBudget = 0.0
-    private var nextBallID: UInt64 = 1
+    var nextBallID: UInt64 = 1
+    var nextWinterID: UInt64 = 1
     private var lastDrag = Point()
     private var dragOffset = Point()
     private var dragStartY = 0.0
     private var dragLifted = false
-    private var step = 0
+    var dragSamples: [(point: Point, time: Double)] = []
+    var lastCarve = Point()
+    var step = 0
+    var meltDropTimer = 3.0
+    var frostMelt: [Float] = []
+    var frostColumns = 0
+    var inputIdle = 0.0
+    var strongInputAge = Double.infinity
+    var pointerTravel = 0.0
+    static let frostCell = 20.0
+    let frostSeed: UInt64
 
     public init(width: Double, height: Double, seed: UInt64 = 0x57494E544552) {
         self.width = max(1, width); self.height = max(1, height)
         random = RandomSource(state: seed == 0 ? 1 : seed)
+        winterRandom = RandomSource(state: (seed ^ 0x49434943) | 1)
+        frostSeed = (seed &* 0x9E37_79B9) ^ 0x46524F5354
         chunkSystem = SnowChunkSystem(seed: seed ^ 0x534E4F574348554E)
     }
 
@@ -116,18 +177,26 @@ public final class SnowWorld {
     }
 
     public func setSurfaces(_ geometries: [SurfaceGeometry]) {
-        let old = Dictionary(uniqueKeysWithValues: surfaces.map { ($0.geometry.id, $0) })
+        let old = Dictionary(surfaces.map { ($0.geometry.id, $0) }, uniquingKeysWith: { a, _ in a })
         surfaces = geometries.map { geometry in
-            var depths = Array(repeating: 0.0, count: geometry.binCount)
+            var surface = SnowSurface(geometry: geometry, depths: Array(repeating: 0.0, count: geometry.binCount))
             if let previous = old[geometry.id] {
-                for i in depths.indices {
+                for i in surface.depths.indices {
                     // Resample by relative width when a window is resized.
                     let index = min(previous.depths.count - 1,
-                                    Int(Double(i) / Double(max(1, depths.count - 1)) * Double(previous.depths.count - 1)))
-                    depths[i] = geometry.exposed[i] ? previous.depths[index] : 0
+                                    Int(Double(i) / Double(max(1, surface.depths.count - 1)) * Double(previous.depths.count - 1)))
+                    surface.depths[i] = geometry.exposed[i] ? previous.depths[index] : 0
+                    surface.packed[i] = previous.packed[index]
                 }
+                surface.velocity = previous.velocity; surface.age = previous.age; surface.shake = previous.shake
+                surface.lastSign = previous.lastSign; surface.spill = previous.spill
+                // Motion is converted to velocity once per simulation step. A jump larger than a
+                // fast drag between two reads is a Space switch or display change, not motion.
+                let shift = Point(geometry.x - previous.geometry.x, geometry.y - previous.geometry.y)
+                let pending = Point(previous.pendingShift.x + shift.x, previous.pendingShift.y + shift.y)
+                surface.pendingShift = hypot(shift.x, shift.y) > 260 ? Point() : pending
             }
-            return SnowSurface(geometry: geometry, depths: depths)
+            return surface
         }
         for i in balls.indices {
             guard let id = balls[i].surfaceID, let previous = old[id] else { continue }
@@ -148,10 +217,15 @@ public final class SnowWorld {
     }
 
     public func clear() {
-        for i in surfaces.indices { surfaces[i].depths = Array(repeating: 0, count: surfaces[i].depths.count) }
-        balls.removeAll(); draggingID = nil
+        for i in surfaces.indices {
+            surfaces[i].depths = Array(repeating: 0, count: surfaces[i].depths.count)
+            surfaces[i].packed = Array(repeating: 0, count: surfaces[i].depths.count)
+            surfaces[i].age = 0; surfaces[i].spill = 0
+        }
+        balls.removeAll(); draggingID = nil; carving = false
         chunkSystem.clear()
         particles.removeAll(where: \.debris)
+        icicles.removeAll(); fallingIcicles.removeAll(); shards.removeAll(); drops.removeAll(); splats.removeAll()
     }
 
     public func update(delta: Double) {
@@ -186,17 +260,25 @@ public final class SnowWorld {
             if particle.position.y < height + 20, particle.lifetime > 0 { survivors.append(particle) }
         }
         particles = survivors
+        updateSurfaceMotion(dt: dt)
         if step % 4 == 0 { settlePiles() }
+        updateThaw(dt: dt)
         updateBalls(dt: dt)
         let impacts = chunkSystem.update(delta: dt, surfaces: surfaces, width: width, height: height, wind: configuration.wind)
         for impact in impacts {
             if configuration.accumulation { depositChunk(impact) }
             for _ in 0..<min(4, max(1, Int(impact.area / 40))) { burst(at: impact.position) }
         }
+        updateIcicles(dt: dt)
+        updateIce(dt: dt)
+        updateDrops(dt: dt)
+        updateSplats(dt: dt)
+        updateFrost(dt: dt)
+        updateSnowmen(dt: dt)
     }
 
     public func brush(at p: Point, tool: SnowTool, velocity: Point = Point()) {
-        guard tool != .snowball, p.x >= 0, p.x <= width, p.y >= 0, p.y <= height else { return }
+        guard tool == .mitten || tool == .shovel, p.x >= 0, p.x <= width, p.y >= 0, p.y <= height else { return }
         let radius = tool == .shovel ? 85.0 : 29.0
         var dust: [Point] = []
         for s in surfaces.indices {
@@ -228,16 +310,20 @@ public final class SnowWorld {
         }
     }
 
-    public func hitTest(_ p: Point) -> Bool {
-        if draggingID != nil { return true }
-        if balls.contains(where: { $0.position.distance(to: p) < $0.radius + 5 }) { return true }
+    /// Whether the overlay should take the mouse at `p`. Icicles are clickable with every tool;
+    /// drifts and balls only with the snowball and finger tools.
+    public func hitTest(_ p: Point, tool: SnowTool = .snowball) -> Bool {
+        if draggingID != nil || carving { return true }
+        if icicleIndex(at: p) != nil { return true }
+        guard tool == .snowball || tool == .finger else { return false }
+        if tool == .snowball, balls.contains(where: { $0.position.distance(to: p) < $0.radius + 5 }) { return true }
         return surfaces.contains { surface in
             guard let i = surface.geometry.bin(at: p.x), surface.geometry.exposed[i], surface.depths[i] > 1 else { return false }
             return p.y > surface.geometry.y - surface.depths[i] - 8 && p.y < surface.geometry.y + 3
         }
     }
 
-    @discardableResult public func beginDrag(at p: Point) -> Bool {
+    @discardableResult public func beginDrag(at p: Point, time: Double? = nil) -> Bool {
         if let ball = balls.reversed().first(where: { $0.position.distance(to: p) <= $0.radius + 5 }) {
             draggingID = ball.id
             dragOffset = Point(ball.position.x - p.x, ball.position.y - p.y)
@@ -255,11 +341,14 @@ public final class SnowWorld {
         } else { return false }
         lastDrag = p
         dragStartY = p.y; dragLifted = false
+        dragSamples = [(p, time ?? elapsed)]
         return true
     }
 
-    public func drag(to p: Point) {
+    public func drag(to p: Point, time: Double? = nil) {
         guard let id = draggingID, let b = balls.firstIndex(where: { $0.id == id }) else { return }
+        dragSamples.append((p, time ?? elapsed))
+        if dragSamples.count > 8 { dragSamples.removeFirst(dragSamples.count - 8) }
         let distance = min(80, abs(p.x - lastDrag.x))
         if abs(p.y - dragStartY) > 14 { dragLifted = true }
         balls[b].position = Point(min(width - balls[b].radius, max(balls[b].radius, p.x + dragOffset.x)),
@@ -283,8 +372,14 @@ public final class SnowWorld {
         lastDrag = p
     }
 
-    public func endDrag() {
-        guard let id = draggingID, let b = balls.firstIndex(where: { $0.id == id }) else { return }
+    public func endDrag(time: Double? = nil) {
+        guard let id = draggingID, let b = balls.firstIndex(where: { $0.id == id }) else { draggingID = nil; return }
+        if let velocity = releaseVelocity(at: time ?? elapsed) {
+            let speed = hypot(velocity.x, velocity.y)
+            if speed > 380 && (dragLifted || speed > 1100) {
+                throwBall(b, velocity: velocity); draggingID = nil; return
+            }
+        }
         let candidate = balls[b]
         // Magnetism makes hand-built stacks stable without precise pixel placement.
         let support = balls.filter {
@@ -308,7 +403,7 @@ public final class SnowWorld {
         }
     }
 
-    private func spawn(scattered: Bool) {
+    func spawn(scattered: Bool) {
         let radius = random.value(0.8, 3.2)
         particles.append(SnowParticle(position: Point(random.value(0, width), scattered ? random.value(0, height) : -6),
             velocity: Point(random.value(-9, 9), random.value(24, 62) + radius * 9), radius: radius,
@@ -333,13 +428,18 @@ public final class SnowWorld {
         for s in surfaces.indices {
             guard surfaces[s].depths.count > 2 else { continue }
             let old = surfaces[s].depths
+            let id = surfaces[s].geometry.id
             for i in 1..<(old.count - 1) where surfaces[s].geometry.exposed[i] {
-                surfaces[s].depths[i] = min(capacity(id: surfaces[s].geometry.id, bin: i), old[i] * 0.92 + (old[i - 1] + old[i + 1]) * 0.04)
+                // Pressed snow (finger grooves and their walls) holds its shape.
+                let firm = surfaces[s].packed[i]
+                let flow = 0.04 * (1 - firm)
+                let limit = capacity(id: id, bin: i) + 5 * firm
+                surfaces[s].depths[i] = min(limit, old[i] * (1 - 2 * flow) + (old[i - 1] + old[i + 1]) * flow)
             }
         }
     }
 
-    private func depositChunk(_ impact: SnowChunkImpact) {
+    func depositChunk(_ impact: SnowChunkImpact) {
         guard let s = surfaces.firstIndex(where: { $0.geometry.id == impact.surfaceID }),
               let center = surfaces[s].geometry.bin(at: impact.position.x) else { return }
         let radius = min(9, max(2, Int(sqrt(impact.area) / SurfaceGeometry.spacing)))
@@ -354,7 +454,7 @@ public final class SnowWorld {
         }
     }
 
-    private func burst(at p: Point) {
+    func burst(at p: Point) {
         guard particles.count < 2700 else { return }
         for _ in 0..<2 {
             particles.append(SnowParticle(position: p, velocity: Point(random.value(-85, 85), random.value(-95, -25)),
@@ -362,7 +462,7 @@ public final class SnowWorld {
         }
     }
 
-    private func capacity(id: UInt32, bin: Int) -> Double {
+    func capacity(id: UInt32, bin: Int) -> Double {
         let phase = Double(id % 97) * 0.065
         let variation = 0.78 + 0.12 * sin(Double(bin) * 0.16 + phase) + 0.08 * cos(Double(bin) * 0.43 + phase * 0.6)
         return configuration.maxDepth * variation
@@ -371,25 +471,50 @@ public final class SnowWorld {
     private func updateBalls(dt: Double) {
         // Bottom to top ensures supporting balls are updated before their dependants.
         let order = balls.indices.sorted { balls[$0].position.y > balls[$1].position.y }
+        var splatted: [UInt64] = []
         for b in order where balls[b].id != draggingID {
-            if let id = balls[b].supportingBall, let support = balls.first(where: { $0.id == id }), support.id != draggingID {
+            if balls[b].thrown {
+                if flyThrownBall(b, dt: dt) { splatted.append(balls[b].id) }
+                continue
+            }
+            if let id = balls[b].supportingBall, let support = balls.first(where: { $0.id == id }),
+               support.id != draggingID, !splatted.contains(support.id), !support.thrown {
                 balls[b].position = Point(support.position.x, support.position.y - support.radius - balls[b].radius + 1)
                 balls[b].velocity = Point(); continue
             }
             balls[b].supportingBall = nil
+            if let ignored = balls[b].ignoredSurfaceID {
+                // A toppled ball falls in front of its window until it is clear of the top edge.
+                balls[b].ignoreTimer -= dt
+                let edge = surfaces.first { $0.geometry.id == ignored }?.geometry
+                if balls[b].ignoreTimer <= 0 || edge == nil || balls[b].position.y - balls[b].radius > edge!.y + 2 {
+                    balls[b].ignoredSurfaceID = nil
+                }
+            }
             let restingSurface = balls[b].surfaceID
             let previousBottom = balls[b].position.y + balls[b].radius
             balls[b].velocity.y += 340 * dt
             balls[b].position.y += balls[b].velocity.y * dt
+            // Knocked or toppled balls keep sideways momentum; friction stops them on a surface.
+            if balls[b].velocity.x != 0 {
+                balls[b].position.x += balls[b].velocity.x * dt
+                if balls[b].position.x < balls[b].radius || balls[b].position.x > width - balls[b].radius {
+                    balls[b].position.x = min(width - balls[b].radius, max(balls[b].radius, balls[b].position.x))
+                    balls[b].velocity.x *= -0.3
+                }
+                if restingSurface != nil { balls[b].velocity.x *= exp(-5 * dt) }
+                if abs(balls[b].velocity.x) < 2 { balls[b].velocity.x = 0 }
+            }
             balls[b].surfaceID = nil
-            for surface in surfaces {
+            for surface in surfaces where surface.geometry.id != balls[b].ignoredSurfaceID {
                 guard let top = surface.height(at: balls[b].position.x),
                       previousBottom <= top + 5 || restingSurface == surface.geometry.id,
                       balls[b].position.y + balls[b].radius >= top else { continue }
                 balls[b].position.y = top - balls[b].radius
-                balls[b].velocity = Point(); balls[b].surfaceID = surface.geometry.id; break
+                let sideways = balls[b].velocity.x
+                balls[b].velocity = Point(sideways, 0); balls[b].surfaceID = surface.geometry.id; break
             }
-            for other in balls where other.id != balls[b].id && other.id != draggingID &&
+            for other in balls where other.id != balls[b].id && other.id != draggingID && !other.thrown &&
                 !dependsOn(other, ballID: balls[b].id) && other.position.y > balls[b].position.y {
                 let sum = other.radius + balls[b].radius
                 let dx = abs(other.position.x - balls[b].position.x)
@@ -400,6 +525,7 @@ public final class SnowWorld {
                 }
             }
         }
+        if !splatted.isEmpty { balls.removeAll { splatted.contains($0.id) } }
         balls.removeAll { $0.position.y > height + 100 }
     }
 

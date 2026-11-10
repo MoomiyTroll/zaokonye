@@ -119,12 +119,13 @@ struct HeroPreview: View {
     private var chipText: String {
         if !store.enabled { return "СНЕГ ВЫКЛЮЧЕН" }
         if store.paused { return "ЗИМА НА ПАУЗЕ" }
+        if let reason = store.autoPausedReason { return reason.chip }
         return store.preferences.snowfall == .blizzard ? "МЕТЕЛЬ" : "ИДЁТ СНЕГ"
     }
 
     private var chipColor: Color {
         if !store.enabled { return Night.tertiary }
-        return store.paused ? Night.warning : Color(hex: 0x8EF0C4)
+        return store.isEffectivelyPaused ? Night.warning : Color(hex: 0x8EF0C4)
     }
 
     private var statusChip: some View {
@@ -169,7 +170,7 @@ private struct PreviewMetal: NSViewRepresentable {
         renderer.world.configuration = store.configuration
         renderer.world.configuration.maxDepth = 7
         renderer.opacity = store.enabled ? store.preferences.opacity : 0
-        view.isPaused = store.paused || !store.enabled
+        view.isPaused = store.isEffectivelyPaused || !store.enabled
         view.preferredFramesPerSecond = store.economyActive ? 20 : 30
         renderer.resetClock()
         if view.isPaused { view.draw() }

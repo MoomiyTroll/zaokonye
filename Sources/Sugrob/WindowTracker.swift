@@ -3,6 +3,9 @@ import SnowCore
 
 struct DesktopSnapshot {
     var windows: [WindowFrame]
+    /// The active window: the frontmost application's first window, else the first ordinary
+    /// application window in front-to-back order. Its drift thaws.
+    var activeWindowID: UInt32? = nil
     var windowCount: Int { windows.count }
 }
 
@@ -51,7 +54,11 @@ enum WindowTracker {
                  width: screen.frame.width, height: screen.frame.height)
         }
         let windows = WindowSelection.select(candidates, ownPID: ownPID, displays: displays)
-        return DesktopSnapshot(windows: windows)
+        let selected = Set(windows.map(\.id))
+        let ordinary = candidates.filter { $0.owner == .application && $0.layer == 0 && selected.contains($0.id) }
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let active = ordinary.first { $0.processID == frontPID } ?? ordinary.first
+        return DesktopSnapshot(windows: windows, activeWindowID: active?.id)
     }
 
     static func surfaces(for screen: NSScreen, snapshot: DesktopSnapshot) -> [SurfaceGeometry] {
