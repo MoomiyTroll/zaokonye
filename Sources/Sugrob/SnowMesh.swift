@@ -11,6 +11,9 @@ struct GPUVertex {
 
 /// Material ids understood by Snow.metal (`style.x`).
 enum SnowStyle {
+    /// Glowing bulb / spark. uv = −1…1 over the halo quad, color.rgb = light, color.a = brightness,
+    /// `style.y` = core radius as a fraction of the halo radius.
+    static let glow: Float = 17
     /// Falling flake, soft round. `style.y` = depth 0 (far) … 1 (near).
     static let flake: Float = 0
     /// Packed snowball, volumetric. `style.y` = radius in points (grain scale).

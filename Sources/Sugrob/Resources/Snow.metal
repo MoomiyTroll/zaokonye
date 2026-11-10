@@ -4,7 +4,7 @@ using namespace metal;
 // Styles (style.x), see SnowStyle in SnowMesh.swift:
 // 0 flake, 1 snowball, 2 flat, 3 crystal, 4 drift/chunk, 5 contact shadow, 6 coal, 7 carrot, 8 scarf,
 // 9 icicle, 10 ice shard, 11 water drop, 12 snowball splat, 13 frost fern stroke, 14 frost haze,
-// 15 twig (snowman arm), 16 knitted beanie / pompom.
+// 15 twig (snowman arm), 16 knitted beanie / pompom, 17 glowing bulb / spark (garlands, salute).
 // Output is premultiplied alpha. Fragment buffers: 0 time (float), 1 wallpaper tint (float4, rgb used;
 // 1,1,1 = none), 2 FrameUniforms (frost reveal).
 //
@@ -626,6 +626,23 @@ static float4 beanie(Raster in) {
     return premul(color, in.color.a * coverage);
 }
 
+// Glowing light: a small hot core with a soft halo. uv = −1…1 over the halo quad, color.rgb = light colour,
+// color.a = brightness, style.y = core size as a fraction of the halo (e.g. 0.25).
+// Output has more colour than coverage, so over premultiplied blending it adds light like a real bulb.
+static float4 glowBulb(Raster in) {
+    float r = length(in.uv);
+    if (r >= 1.0) return float4(0);
+    float core = max(in.style.y, 0.05);
+    float edge = max(fwidth(r), 0.01);
+    float body = 1 - smoothstep(core - edge, core + edge, r);
+    float halo = exp(-pow(r / max(core * 2.2, 0.1), 2.0)) * (1 - smoothstep(0.7, 1.0, r));
+    float level = saturate(in.color.a);
+    float3 hot = mix(in.color.rgb, float3(1.0), 0.55 * body);
+    float3 light = hot * (body * 1.1 + halo * 0.55) * level;
+    float alpha = (body * 0.85 + halo * 0.08) * level;
+    return float4(light, alpha);
+}
+
 // Wallpaper tint: shadows and mid-tones pick up the colour of the desktop, highlights stay white.
 static float4 applyTint(float4 c, float3 tint) {
     if (c.a <= 0.0001) return c;
@@ -654,7 +671,8 @@ static float4 shade(Raster in, float time, constant FrameUniforms &frame) {
     if (style < 13.5) return frostStroke(in, in.position, time, frame);
     if (style < 14.5) return frostHaze(in, in.position, frame);
     if (style < 15.5) return twig(in);
-    return beanie(in);
+    if (style < 16.5) return beanie(in);
+    return glowBulb(in);
 }
 
 fragment float4 snowFragment(Raster in [[stage_in]], constant float &time [[buffer(0)]],
