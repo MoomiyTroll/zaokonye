@@ -173,3 +173,29 @@ func testSystemOverlayDoesNotHideWindows() {
     expectTrue(selected.contains(2))
     expectTrue(selected.contains(3))
 }
+
+/// A hard snowball breaks the snowman; a soft one only makes him hop.
+func testSnowballHitsSnowman() {
+    func scene() -> SnowWorld {
+        let world = SnowWorld(width: 1200, height: 800, seed: 11)
+        world.setSurfaces(SurfaceResolver.resolve(windows: [WindowFrame(id: 1, rect: Rect(x: 200, y: 400, width: 700, height: 300))],
+                                                  width: 1200, height: 800))
+        world.seedSnow(depth: 12)
+        world.spawnSnowman(at: Point(600, 400))
+        for _ in 0..<30 { world.update(delta: 1.0 / 60) }
+        return world
+    }
+    let hard = scene()
+    guard let foot = hard.snowmen.first?.foot else { expectTrue(false); return }
+    hard.throwSnowball(from: Point(foot.x - 260, foot.y - 30), velocity: Point(2400, -120), radius: 9)
+    var broke = false
+    for _ in 0..<60 { hard.update(delta: 1.0 / 60); if hard.snowmen.first?.state.isBroken == true { broke = true } }
+    expectTrue(broke)
+
+    let soft = scene()
+    soft.throwSnowball(from: Point(foot.x - 120, foot.y - 25), velocity: Point(420, -60), radius: 8)
+    var softBroke = false
+    for _ in 0..<60 { soft.update(delta: 1.0 / 60); if soft.snowmen.first?.state.isBroken == true { softBroke = true } }
+    expectFalse(softBroke)
+    expectEqual(soft.snowmen.count, 1)
+}

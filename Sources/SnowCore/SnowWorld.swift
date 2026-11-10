@@ -134,6 +134,8 @@ struct RandomSource {
 /// All coordinates are logical points with a top-left origin, independent of the UI and GPU.
 public final class SnowWorld {
     var pendingEvents: [SnowEvent] = []
+    /// Winter seconds each window has been on screen (eaves icicles).
+    var windowWinterAge: [UInt32: Double] = [:]
     public let width: Double
     public let height: Double
     public var configuration = SnowConfiguration()

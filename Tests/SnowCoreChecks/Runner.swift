@@ -45,6 +45,7 @@ enum SnowCoreChecks {
         let checks: [(String, () -> Void)] = [
             ("Desktop Dock backdrop with three window sizes", geometry.testDesktopDockBackdropDoesNotHideOrdinaryWindows),
             ("Screenshot UI overlay does not hide windows", testSystemOverlayDoesNotHideWindows),
+            ("Snowball at the snowman", testSnowballHitsSnowman),
             ("Visible Dock and fullscreen apps", geometry.testVisibleDockAndFullscreenApplicationRemainSurfaces),
             ("Dock backdrop on offset display", geometry.testDockBackdropOnOffsetDisplayDoesNotHideWindows),
             ("Foreground occlusion", geometry.testForegroundWindowClipsSnowOnBackgroundWindow),

@@ -98,8 +98,10 @@ enum SnowMesh {
         }
         for icicle in world.icicles where icicle.length > 0.4 {
             guard let g = geometry(world, icicle.surfaceID) else { continue }
-            let root = Point(g.x + icicle.fraction * g.width, g.y - 1.2)
-            iceSpike(&vertices, root: root, axis: Point(0, 1), length: icicle.length + 1.2, width: icicle.width,
+            let root = icicle.onBottom
+                ? Point(g.x + icicle.fraction * g.width, g.y + g.height - 0.6)
+                : Point(g.x + icicle.fraction * g.width, g.y - 1.2)
+            iceSpike(&vertices, root: root, axis: Point(0, 1), length: icicle.length + (icicle.onBottom ? 0.6 : 1.2), width: icicle.width,
                      seed: icicle.seed, drip: icicle.drip, opacity: alpha)
         }
     }

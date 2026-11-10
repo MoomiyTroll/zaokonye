@@ -15,6 +15,8 @@ public struct Icicle: Sendable {
     /// 0 … 1 swelling of the water drop at the tip.
     public var drip: Double
     var growthSpeed: Double
+    /// Hangs from the window's bottom edge (eaves) instead of its top edge under the drift.
+    public var onBottom = false
 }
 
 /// A broken icicle tumbling down. `position` is the centre of the icicle; at angle 0 it points down.

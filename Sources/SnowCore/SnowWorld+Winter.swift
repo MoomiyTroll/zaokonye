@@ -273,13 +273,19 @@ extension SnowWorld {
 
     // MARK: Icicles
 
+    /// y of the edge an icicle hangs from: the window top (under the drift) or its bottom edge.
+    public func icicleRootY(_ icicle: Icicle, _ g: SurfaceGeometry) -> Double {
+        icicle.onBottom ? g.y + g.height : g.y
+    }
+
     func icicleIndex(at p: Point) -> Int? {
         for k in icicles.indices.reversed() where icicles[k].length > 2.5 {
             guard let s = surfaceIndex(icicles[k].surfaceID) else { continue }
             let g = surfaces[s].geometry
             let x = g.x + icicles[k].fraction * g.width
             let half = max(5, icicles[k].width * 0.5 + 3)
-            if abs(p.x - x) <= half, p.y >= g.y - 3, p.y <= g.y + icicles[k].length + 5 { return k }
+            let root = icicleRootY(icicles[k], g)
+            if abs(p.x - x) <= half, p.y >= root - 3, p.y <= root + icicles[k].length + 5 { return k }
         }
         return nil
     }
@@ -296,7 +302,7 @@ extension SnowWorld {
         let icicle = icicles.remove(at: k)
         guard let s = surfaceIndex(icicle.surfaceID), icicle.length > 1.5 else { return }
         let g = surfaces[s].geometry
-        let root = Point(g.x + icicle.fraction * g.width, g.y)
+        let root = Point(g.x + icicle.fraction * g.width, icicleRootY(icicle, g))
         let spin = winterRandom.value(1.5, 4.5) * (winterRandom.unit() < 0.5 ? -1 : 1)
         fallingIcicles.append(FallingIcicle(position: Point(root.x, root.y + icicle.length / 2), velocity: kick,
                                             angle: 0, angularVelocity: spin, length: icicle.length, width: icicle.width,
@@ -311,6 +317,13 @@ extension SnowWorld {
         // Outside winter icicles never grow; the ones left melt away within seconds.
         guard configuration.season == .winter else { meltIcicles(dt: dt); return }
         let scale = max(0, icicleTimeScale)
+        if step % 15 == 0 {
+            var ages: [UInt32: Double] = [:]
+            for surface in surfaces where surface.geometry.id != 0 {
+                ages[surface.geometry.id] = (windowWinterAge[surface.geometry.id] ?? 0) + dt * 15
+            }
+            windowWinterAge = ages
+        }
         var k = icicles.count - 1
         while k >= 0 {
             defer { k -= 1 }
@@ -318,11 +331,17 @@ extension SnowWorld {
             guard let s = surfaceIndex(icicle.surfaceID) else { icicles.remove(at: k); continue }
             let g = surfaces[s].geometry
             let x = g.x + icicle.fraction * g.width
-            guard let bin = g.bin(at: x), g.exposed[bin] else { icicles.remove(at: k); continue }
-            let lo = max(0, bin - 1), hi = min(surfaces[s].depths.count - 1, bin + 1)
             var support = 0.0
-            for j in lo...hi { support += surfaces[s].depths[j] }
-            support /= Double(hi - lo + 1)
+            if icicle.onBottom {
+                // Eaves icicles need no drift, only a visible bottom edge.
+                guard bottomEdgeVisible(s, x: x) else { icicles.remove(at: k); continue }
+                support = 3
+            } else {
+                guard let bin = g.bin(at: x), g.exposed[bin] else { icicles.remove(at: k); continue }
+                let lo = max(0, bin - 1), hi = min(surfaces[s].depths.count - 1, bin + 1)
+                for j in lo...hi { support += surfaces[s].depths[j] }
+                support /= Double(hi - lo + 1)
+            }
             if support < 0.8 {
                 // The drift that held it was cleared: the icicle snaps off.
                 dropIcicle(k, kick: Point(winterRandom.value(-25, 25), 0)); continue
@@ -336,7 +355,7 @@ extension SnowWorld {
                 if icicles[k].drip >= 1 {
                     icicles[k].drip = 0
                     if drops.count < 40 {
-                        drops.append(WaterDrop(position: Point(x, g.y + icicles[k].length + 1), velocity: Point(),
+                        drops.append(WaterDrop(position: Point(x, icicleRootY(icicles[k], g) + icicles[k].length + 1), velocity: Point(),
                                                radius: winterRandom.value(1.1, 1.6), lifetime: 6, surfaceID: nil,
                                                offset: Point(), stuck: 0, hang: 0, sourceSurfaceID: g.id))
                     }
@@ -351,6 +370,7 @@ extension SnowWorld {
             }
         }
         guard step % 30 == 0, icicles.count < 40 else { return }
+        spawnEavesIcicles(scale: scale)
         for s in surfaces.indices where surfaces[s].geometry.id != 0 && surfaces[s].age * scale > 75 {
             let g = surfaces[s].geometry
             // No icicles over the Dock: they would hang over its icons and take their clicks.
@@ -480,6 +500,7 @@ extension SnowWorld {
         ball.flight = min(1, ball.flight + dt / ball.flightDuration)
         balls[b] = ball
         let r = ball.radius * ball.depthScale
+        if hitSnowman(with: ball, radius: r) { return true }
         if ball.velocity.y > 0 {
             for surface in surfaces where surface.geometry.id != 0 {
                 guard let top = surface.height(at: ball.position.x), beforeBottom <= top, ball.position.y + r >= top else { continue }
@@ -735,5 +756,83 @@ extension SnowWorld {
         guard d > 0.001 else { return Point() }
         let s = min(1, d / 240) / d
         return Point(dx * s, dy * s)
+    }
+
+    // MARK: Eaves icicles (bottom edges)
+
+    /// The bottom edge at `x` is on screen and not covered by a window in front.
+    func bottomEdgeVisible(_ s: Int, x: Double) -> Bool {
+        let g = surfaces[s].geometry
+        let y = g.y + g.height + 0.5
+        guard g.id != 0, x > g.x + 6, x < g.x + g.width - 6, x > 2, x < width - 2,
+              y > topInset + 4, y < height - 6 else { return false }
+        for other in surfaces where other.geometry.id != 0 && other.geometry.order < g.order {
+            let o = other.geometry
+            if x >= o.x, x <= o.x + o.width, y >= o.y, y <= o.y + o.height { return false }
+        }
+        return true
+    }
+
+    /// Icicles along the bottom edges of windows: they need no drift, just a long enough winter.
+    /// Few per window (≤ 5), mostly short, a couple long; Dock and the screen floor get none.
+    func spawnEavesIcicles(scale: Double) {
+        guard configuration.season == .winter else { return }
+        for s in surfaces.indices where surfaces[s].geometry.id != 0 {
+            let g = surfaces[s].geometry
+            guard g.width > 80, !icicleFreeSurfaceIDs.contains(g.id), eavesAge(g.id) * scale > 45 else { continue }
+            let present = icicles.reduce(0) { $0 + ($1.surfaceID == g.id && $1.onBottom ? 1 : 0) }
+            guard present < max(1, min(5, Int(g.width / 140))), winterRandom.unit() < min(1, 0.06 * scale) else { continue }
+            let margin = max(SurfaceGeometry.cornerRadius + 6, 20) / g.width
+            for _ in 0..<4 {
+                let u = winterRandom.value(margin, 1 - margin)
+                let x = g.x + u * g.width
+                guard bottomEdgeVisible(s, x: x),
+                      !icicles.contains(where: { $0.surfaceID == g.id && $0.onBottom && abs($0.fraction - u) * g.width < 18 }) else { continue }
+                let target = 5 + 26 * pow(winterRandom.unit(), 1.5)
+                icicles.append(Icicle(id: nextWinterID, surfaceID: g.id, fraction: u, length: 0.6, targetLength: target,
+                                      width: 3 + target * 0.17 + winterRandom.value(0, 1.5), seed: winterRandom.unit(),
+                                      drip: 0, growthSpeed: winterRandom.value(0.05, 0.11), onBottom: true))
+                nextWinterID += 1
+                break
+            }
+        }
+    }
+
+    /// Seconds this window has been on screen in winter (kept per id, survives drift clearing).
+    func eavesAge(_ id: UInt32) -> Double {
+        windowWinterAge[id] ?? 0
+    }
+
+    // MARK: Snowballs at the snowman
+
+    /// A thrown snowball that reaches a living snowman: a splat on him, then a reaction by speed —
+    /// a soft hit makes him flinch and hop, a hard one knocks him off his window, a very hard one
+    /// (or a headshot at speed) breaks him apart; he reassembles as usual.
+    func hitSnowman(with ball: Snowball, radius r: Double) -> Bool {
+        for c in snowmen where !c.state.isBroken && heldSnowmanID != c.id {
+            let height = 2 * (c.baseRadius + c.middleRadius + c.headRadius) * 0.92
+            let top = c.foot.y - height
+            let y = min(c.foot.y, max(top, ball.position.y))
+            // Distance to the body's axis, with the body getting narrower towards the head.
+            let t = (c.foot.y - y) / max(1, height)
+            let bodyRadius = c.baseRadius * (1 - t) + c.headRadius * t
+            guard abs(ball.position.x - c.foot.x) < bodyRadius + r * 0.8,
+                  ball.position.y > top - r, ball.position.y < c.foot.y + r else { continue }
+            let speed = hypot(ball.velocity.x, ball.velocity.y)
+            let headshot = t > 0.72
+            let hit = Point(ball.position.x, ball.position.y)
+            for _ in 0..<6 { burst(at: hit) }
+            emit(.snowballSplat(at: hit))
+            let push = Point(ball.velocity.x * 0.35, min(-60, ball.velocity.y * 0.2))
+            if speed > 1500 || (headshot && speed > 1000) {
+                snowmanPerform(.shatter(velocity: push), id: c.id)
+            } else if speed > 800, c.surfaceID != nil, c.surfaceID != 0 {
+                snowmanPerform(.knockOff(velocity: push), id: c.id)
+            } else {
+                snowmanPerform(.hop, id: c.id)
+            }
+            return true
+        }
+        return false
     }
 }

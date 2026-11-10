@@ -332,10 +332,13 @@ final class WinterTests {
         let world = world(); world.seedSnow(depth: 16)
         world.icicleTimeScale = 600
         for _ in 0..<600 { world.update(delta: frame) }
-        expectGreater(world.icicles.count, 0)
-        expectAtMost(world.icicles.count, 6)
-        expectTrue(world.icicles.allSatisfy { $0.length <= 28.01 && $0.targetLength >= 4 && $0.surfaceID == 1 })
-        guard let icicle = world.icicles.max(by: { $0.length < $1.length }) else { return }
+        let top = world.icicles.filter { !$0.onBottom }
+        expectGreater(top.count, 0)
+        expectAtMost(top.count, 6)
+        expectTrue(top.allSatisfy { $0.length <= 28.01 && $0.targetLength >= 4 && $0.surfaceID == 1 })
+        // Eaves icicles hang from the bottom edge of the same window.
+        expectTrue(world.icicles.filter(\.onBottom).allSatisfy { $0.surfaceID == 1 && $0.length <= 31.01 })
+        guard let icicle = top.max(by: { $0.length < $1.length }) else { return }
         let x = 40 + icicle.fraction * 700
         let onIcicle = Point(x, 200 + min(4, icicle.length / 2))
         // The mitten passes clicks through icicles unless ⌥ is held; the snowball tool takes them.
