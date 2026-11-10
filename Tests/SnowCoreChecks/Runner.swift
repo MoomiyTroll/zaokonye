@@ -44,6 +44,7 @@ enum SnowCoreChecks {
         let geometry = GeometryTests(), physics = SnowPhysicsTests(), winter = WinterTests(), snowman = SnowmanTests(), field = FieldTests(), seasons = SeasonTests()
         let checks: [(String, () -> Void)] = [
             ("Desktop Dock backdrop with three window sizes", geometry.testDesktopDockBackdropDoesNotHideOrdinaryWindows),
+            ("Screenshot UI overlay does not hide windows", testSystemOverlayDoesNotHideWindows),
             ("Visible Dock and fullscreen apps", geometry.testVisibleDockAndFullscreenApplicationRemainSurfaces),
             ("Dock backdrop on offset display", geometry.testDockBackdropOnOffsetDisplayDoesNotHideWindows),
             ("Foreground occlusion", geometry.testForegroundWindowClipsSnowOnBackgroundWindow),

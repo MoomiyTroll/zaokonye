@@ -75,6 +75,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scheduleFestiveCheck(every: 30)
         nowPlaying.onChange = { [weak self] egg in self?.setEasterEgg(egg) }
         store.onSpawnSnowman = { [weak self] in self?.spawnSnowman() }
+        // Start everything that applySettings switches on (auto-pause, song watcher, sounds, globe)
+        // right away instead of waiting for the first settings change.
+        applySettings()
         let firstLaunch = !UserDefaults.standard.bool(forKey: "Sugrob.HasLaunched")
         if firstLaunch || ProcessInfo.processInfo.arguments.contains("--show-settings") || context == nil {
             UserDefaults.standard.set(true, forKey: "Sugrob.HasLaunched")

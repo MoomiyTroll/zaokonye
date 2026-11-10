@@ -159,3 +159,17 @@ final class FieldTests {
         }
     }
 }
+
+/// A display-sized system overlay above normal windows (screenshot UI at layer 24) must not hide windows.
+func testSystemOverlayDoesNotHideWindows() {
+    let display = Rect(x: 0, y: 0, width: 1710, height: 1112)
+    let candidates = [
+        WindowCandidate(id: 1, processID: 10, rect: display, layer: 24),
+        WindowCandidate(id: 2, processID: 11, rect: Rect(x: 239, y: 243, width: 920, height: 670), layer: 0),
+        WindowCandidate(id: 3, processID: 12, rect: display, layer: 0)
+    ]
+    let selected = WindowSelection.select(candidates, ownPID: 99, displays: [display]).map(\.id)
+    expectFalse(selected.contains(1))
+    expectTrue(selected.contains(2))
+    expectTrue(selected.contains(3))
+}
