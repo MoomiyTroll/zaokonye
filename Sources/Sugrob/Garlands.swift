@@ -21,7 +21,7 @@ struct GarlandStrand: Equatable {
 }
 
 /// Garlands that decorate without getting in the way:
-/// - only on windows wide enough (≥ 180 pt) and never on the active window or the screen floor;
+/// - only on windows wide enough (≥ 180 pt), never on the screen floor;
 /// - the wire sits on the window's top edge and sags at most ~4 pt into the title bar, clear of
 ///   the traffic-light buttons (the first 84 pt of the edge stay free);
 /// - bulbs are tiny (1.5–2.1 pt) and dim by default; brightness follows the user's slider;
@@ -59,7 +59,7 @@ enum GarlandLayout {
         var result: [GarlandStrand] = []
         // Widest windows first: a few good garlands beat a dozen tiny ones.
         let candidates = surfaces
-            .filter { $0.id != 0 && $0.id != activeID && $0.width >= options.minimumWidth }
+            .filter { $0.id != 0 && $0.width >= options.minimumWidth }
             .sorted { $0.width > $1.width }
         for surface in candidates {
             for span in exposedSpans(of: surface, leadingInset: options.leadingInset) {
@@ -79,7 +79,7 @@ enum GarlandLayout {
             var copy = strand
             for i in copy.bulbs.indices {
                 let phase = Double(i) * 0.83 + Double(strand.surfaceID % 17) * 0.37
-                var glow = 0.62 + 0.38 * sin(time * 0.9 + phase)          // slow breathing
+                var glow = 0.72 + 0.28 * sin(time * 0.9 + phase)          // slow breathing
                 if festive {
                     let chase = 0.5 + 0.5 * sin(time * 3.2 - Double(i) * 0.55)
                     glow = 0.45 + 0.55 * max(glow * 0.6, chase)
@@ -137,7 +137,7 @@ enum GarlandLayout {
         for i in 0..<count {
             let bx = left + (Double(i) + 0.5) * length / Double(count)
             let colorIndex = Int((UInt64(i) &+ seed) % UInt64(palette.count))
-            let radius = Float(1.5 + 0.6 * Double((UInt64(i) &* 7 &+ seed) % 5) / 4)
+            let radius = Float(2.1 + 0.7 * Double((UInt64(i) &* 7 &+ seed) % 5) / 4)
             // Bulbs hang just under the wire.
             bulbs.append(GarlandBulb(position: Point(bx, y(at: bx) + 1.6), color: palette[colorIndex],
                                      brightness: 0.6, radius: radius))

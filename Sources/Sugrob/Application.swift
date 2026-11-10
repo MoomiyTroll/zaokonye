@@ -38,6 +38,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var screenFingerprint = ""
     /// New Year countdown in the menu bar: a 30 s check, 1 s only around midnight of 31 December.
     private var festiveTimer: Timer?
+    // Easter egg: Christmas songs in Spotify / Music.
+    private let nowPlaying = NowPlayingWatcher()
+    private let sleigh = SleighFlyover()
+    private let eggToast = Toast()
+    private var eggTimer: Timer?
+    private var eggBeat = 0
+    private var nextSleigh: Date = .distantPast
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -66,6 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tintTimer = tint
         RunLoop.main.add(tint, forMode: .common)
         scheduleFestiveCheck(every: 30)
+        nowPlaying.onChange = { [weak self] egg in self?.setEasterEgg(egg) }
+        store.onSpawnSnowman = { [weak self] in self?.spawnSnowman() }
         let firstLaunch = !UserDefaults.standard.bool(forKey: "Sugrob.HasLaunched")
         if firstLaunch || ProcessInfo.processInfo.arguments.contains("--show-settings") || context == nil {
             UserDefaults.standard.set(true, forKey: "Sugrob.HasLaunched")
@@ -81,6 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         eventTimer?.invalidate()
         tintTimer?.invalidate()
         festiveTimer?.invalidate()
+        eggTimer?.invalidate()
+        sleigh.land()
         hotkeys.unregister()
         sound?.stop()
         globe?.close()
@@ -120,6 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pause.target = self; menu.addItem(pause)
             let clear = NSMenuItem(title: "Убрать снег", action: #selector(clearSnow), keyEquivalent: "")
             clear.target = self; menu.addItem(clear)
+            let snowman = NSMenuItem(title: "Слепить снеговика", action: #selector(spawnSnowmanFromMenu), keyEquivalent: "")
+            snowman.target = self; menu.addItem(snowman)
             menu.addItem(.separator())
             let preferences = NSMenuItem(title: "Настройки…", action: #selector(openSettings), keyEquivalent: ",")
             preferences.target = self; menu.addItem(preferences)
@@ -130,6 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePause() { store.paused.toggle() }
     @objc private func clearSnow() { store.onClear?() }
+    @objc private func spawnSnowmanFromMenu() { spawnSnowman() }
     @objc private func openSettings() { showPopover() }
 
     private func showPopover() {
@@ -185,7 +199,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.button?.appearsDisabled = !store.enabled || store.isEffectivelyPaused
         applySound()
         applyGlobe()
+        nowPlaying.setActive(store.enabled && store.preferences.easterEggs)
         refreshTint(force: false)
+    }
+
+    // MARK: Easter egg
+
+    private func spawnSnowman() {
+        // Main screen first, then the others.
+        let ordered = overlays.sorted { a, _ in a.screen == NSScreen.main }
+        for overlay in ordered where overlay.spawnSnowman() { return }
+    }
+
+    private func setEasterEgg(_ egg: EasterEgg?) {
+        guard store.easterEgg != egg else { return }
+        store.easterEgg = egg
+        eggTimer?.invalidate(); eggTimer = nil
+        guard let egg else { sleigh.land(); return }
+        eggToast.show(symbol: egg.toastSymbol, title: egg.toastTitle, duration: 3.5)
+        if egg == .jingleBells {
+            if overlays.allSatisfy({ $0.world.snowmen.isEmpty }) { spawnSnowman() }
+            nextSleigh = .distantPast
+        }
+        // ~2 beats a second for the dance and the bells; a sleigh every 40 s while the song plays.
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.eggTick() }
+        }
+        timer.tolerance = 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        eggTimer = timer
+        eggTick()
+    }
+
+    private func eggTick() {
+        guard let egg = store.easterEgg, store.enabled, !hidden, !store.paused else { return }
+        eggBeat &+= 1
+        guard egg == .jingleBells else { return }
+        overlays.forEach { $0.dance(beat: eggBeat) }
+        if !sleigh.isFlying, Date() >= nextSleigh, let screen = NSScreen.main {
+            sleigh.fly(on: screen)
+            nextSleigh = Date().addingTimeInterval(40)
+        }
+        // Sleigh bells follow the sleigh across the stereo field.
+        if let progress = sleigh.progress, let sound, sound.running {
+            sound.play(.tinkle, volume: 0.35, pan: Float(progress * 2 - 1))
+        }
     }
 
     // MARK: New Year countdown

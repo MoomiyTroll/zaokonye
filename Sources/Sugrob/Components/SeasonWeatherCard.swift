@@ -14,7 +14,7 @@ struct SeasonWeatherCard: View {
                 .font(.system(size: 10)).foregroundStyle(Night.secondary).lineLimit(1)
                 .padding(.leading, 2)
             divider
-            SwitchRow(title: "Гирлянды на краях окон", subtitle: "Тусклые, не на активном окне",
+            SwitchRow(title: "Гирлянды на краях окон", subtitle: "Тонкие, кнопки окна свободны",
                       symbol: "light.beacon.min", isOn: $store.preferences.garlands)
             if store.preferences.garlands {
                 HStack(spacing: 10) {
@@ -40,9 +40,22 @@ struct SeasonWeatherCard: View {
                 .buttonStyle(PressableStyle())
                 .disabled(!store.enabled || store.isEffectivelyPaused)
                 .help("Салют на 12 секунд прямо сейчас")
+                Spacer().frame(width: 16)
+                Button {
+                    store.onSpawnSnowman?()
+                } label: {
+                    Label("Слепить снеговика", systemImage: "figure.wave")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Night.accentText)
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(!store.enabled || store.isEffectivelyPaused || store.season != .winter)
+                .help("Живой снеговик на самом широком окне")
                 Spacer()
             }
             .frame(height: 22)
+            divider
+            SwitchRow(title: "Пасхалки", subtitle: "Jingle Bells и Let It Snow в Spotify или «Музыке»",
+                      symbol: "music.note", isOn: $store.preferences.easterEggs)
             divider
             SwitchRow(title: "Погода за окном", subtitle: "Снег и ветер как на улице",
                       symbol: "cloud.sun", isOn: $store.preferences.realWeather)

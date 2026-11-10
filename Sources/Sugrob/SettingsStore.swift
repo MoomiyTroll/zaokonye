@@ -27,12 +27,14 @@ struct Preferences: Codable, Equatable {
     var seasonMode: SeasonMode = .auto
     /// Thin light strings along window top edges: dim, never on the active window.
     var garlands = true
-    var garlandBrightness = 0.6
+    var garlandBrightness = 0.8
     /// 20 Dec – 10 Jan: brighter garlands, countdown on 31 Dec, salute at midnight.
     var newYear = true
     /// Snowfall and wind follow the real weather in `weatherPlace` (Open-Meteo, opt-in).
     var realWeather = false
     var weatherPlace: WeatherPlace?
+    /// Jingle Bells / Let It Snow in Spotify or Music wake the easter egg.
+    var easterEggs = true
 
     init() {}
 
@@ -62,6 +64,7 @@ struct Preferences: Codable, Equatable {
         newYear = try c.decodeIfPresent(Bool.self, forKey: .newYear) ?? d.newYear
         realWeather = try c.decodeIfPresent(Bool.self, forKey: .realWeather) ?? d.realWeather
         weatherPlace = try? c.decodeIfPresent(WeatherPlace.self, forKey: .weatherPlace)
+        easterEggs = try c.decodeIfPresent(Bool.self, forKey: .easterEggs) ?? d.easterEggs
     }
 
     static let defaults = Preferences()
@@ -79,6 +82,9 @@ final class SettingsStore: ObservableObject {
     }
     /// Global shortcuts that could not be registered (taken by another app).
     @Published var hotkeyConflicts: [String] = []
+    /// A Christmas song is playing right now (never saved).
+    @Published var easterEgg: EasterEgg?
+    var onSpawnSnowman: (() -> Void)?
     @Published var errorMessage: String?
     @Published var loginEnabled: Bool
     @Published var economyActive = false
@@ -128,7 +134,7 @@ final class SettingsStore: ObservableObject {
     /// Garland/salute settings for the render passes; the calendar part is recomputed at most once a second.
     var festiveConfig: FestiveConfig {
         let now = Date().timeIntervalSinceReferenceDate
-        if let cache = festiveCache, now - cache.time < 1 {
+        if let cache = festiveCache, now - cache.time < 1, easterEgg == nil {
             var value = cache.value
             value.garlands = preferences.garlands
             value.brightness = preferences.garlandBrightness
@@ -136,15 +142,17 @@ final class SettingsStore: ObservableObject {
         }
         let holiday = self.holiday
         let requested = now < saluteRequestedUntil
-        let value = FestiveConfig(garlands: preferences.garlands, brightness: preferences.garlandBrightness,
-                                  festive: holiday.isFestive, salute: holiday == .midnightSalute || requested,
+        let egg = easterEgg != nil
+        let value = FestiveConfig(garlands: preferences.garlands || egg,
+                                  brightness: egg ? max(0.95, preferences.garlandBrightness) : preferences.garlandBrightness,
+                                  festive: holiday.isFestive || egg, salute: holiday == .midnightSalute || requested,
                                   saluteDuration: holiday == .midnightSalute ? 90 : 12)
         festiveCache = (now, value)
         return value
     }
 
     /// The season the scene shows right now.
-    var season: Season { preferences.seasonMode.resolve(on: Date()) }
+    var season: Season { easterEgg != nil ? .winter : preferences.seasonMode.resolve(on: Date()) }
 
     /// New Year moment, if the New Year mode is on.
     var holiday: Holiday { preferences.newYear ? Holiday.at(Date()) : .none }
@@ -160,6 +168,8 @@ final class SettingsStore: ObservableObject {
         var result = SnowConfiguration()
         result.snowfall = activeWeather?.snowfall ?? preferences.snowfall
         result.wind = activeWeather?.screenWind ?? preferences.wind
+        // «Let It Snow»: heavy, soft, windless snowfall for as long as the song plays.
+        if easterEgg == .letItSnow { result.snowfall = .blizzard; result.wind = Point(result.wind.x * 0.15, 0) }
         result.accumulation = preferences.accumulation
         result.maxDepth = preferences.maxDepth
         result.quality = economyActive ? 0.55 : 1

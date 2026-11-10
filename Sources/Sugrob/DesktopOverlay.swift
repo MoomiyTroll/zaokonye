@@ -181,7 +181,41 @@ final class DesktopOverlay {
     }
 
     func clear() { world.clear(); if view.isPaused { view.draw() } }
-    func seed() { world.seedSnow(); if view.isPaused { view.draw() } }
+    func seed() {
+        world.seedSnow()
+        // «Насыпать» also skips the wait for icicles: grow them at 300× for 3 s (≈ 15 minutes of winter).
+        if world.configuration.icicles {
+            world.icicleTimeScale = 300
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.world.icicleTimeScale = 1 }
+        }
+        if view.isPaused { view.draw() }
+    }
+
+    /// Puts a living snowman on the widest visible window top (or the bottom of the screen).
+    /// Returns false when this screen has nowhere to stand.
+    @discardableResult
+    func spawnSnowman() -> Bool {
+        guard world.snowmen.count < 3 else { return false }
+        let candidates = world.surfaces.filter { surface in
+            surface.geometry.width > 120 && surface.geometry.y > world.topInset + 60 &&
+                !world.icicleFreeSurfaceIDs.contains(surface.geometry.id)
+        }
+        let pick = candidates.filter { $0.geometry.id != 0 }.max { $0.geometry.width < $1.geometry.width }
+            ?? candidates.first { $0.geometry.id == 0 }
+        guard let surface = pick else { return false }
+        let g = surface.geometry
+        let x = g.x + g.width * Double.random(in: 0.3...0.7)
+        world.spawnSnowman(at: Point(x, surface.height(at: x) ?? g.y))
+        if view.isPaused { view.draw() }
+        return true
+    }
+
+    /// Easter egg: every snowman hops or waves to the beat.
+    func dance(beat: Int) {
+        for snowman in world.snowmen {
+            world.snowmanPerform(beat % 4 == 3 ? .wave : .hop, id: snowman.id)
+        }
+    }
     func close() {
         view.isPaused = true; renderer.beforeFrame = nil; window.orderOut(nil); window.close()
         if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
