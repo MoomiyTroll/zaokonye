@@ -49,7 +49,10 @@ final class MetalContext {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.045, green: 0.075, blue: 0.09, alpha: 1)
+        // `--light` renders on a light wallpaper tone to check that snow still reads there.
+        pass.colorAttachments[0].clearColor = CommandLine.arguments.contains("--light")
+            ? MTLClearColor(red: 0.86, green: 0.88, blue: 0.9, alpha: 1)
+            : MTLClearColor(red: 0.045, green: 0.075, blue: 0.09, alpha: 1)
         if let encoder = command.makeRenderCommandEncoder(descriptor: pass) {
             let vertices = SnowMesh.vertices(world: world, opacity: 1)
             if !vertices.isEmpty, let buffer = device.makeBuffer(bytes: vertices, length: vertices.count * MemoryLayout<GPUVertex>.stride, options: []) {
@@ -57,6 +60,8 @@ final class MetalContext {
                 encoder.setRenderPipelineState(pipeline)
                 encoder.setVertexBuffer(buffer, offset: 0, index: 0)
                 encoder.setVertexBytes(&viewport, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+                var time = shaderTime(world.elapsed)
+                encoder.setFragmentBytes(&time, length: MemoryLayout<Float>.stride, index: 0)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
             }
             encoder.endEncoding()
@@ -75,6 +80,11 @@ final class MetalContext {
               let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw RenderFailure.pipeline }
         try png.write(to: url)
     }
+}
+
+/// Sparkle clock for the shader, wrapped so Float precision holds over long sessions.
+private func shaderTime(_ elapsed: Double) -> Float {
+    Float(elapsed.truncatingRemainder(dividingBy: 2048))
 }
 
 @MainActor
@@ -132,6 +142,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 encoder.setRenderPipelineState(context.pipeline)
                 encoder.setVertexBuffer(buffer, offset: 0, index: 0)
                 encoder.setVertexBytes(&viewport, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+                var time = shaderTime(world.elapsed)
+                encoder.setFragmentBytes(&time, length: MemoryLayout<Float>.stride, index: 0)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
             }
         }

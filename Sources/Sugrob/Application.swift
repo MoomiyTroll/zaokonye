@@ -72,7 +72,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         popover.behavior = .transient
         popover.animates = true
-        popover.contentViewController = NSHostingController(rootView: SettingsView(store: store, context: context))
+        let hosting = NSHostingController(rootView: SettingsView(store: store, context: context))
+        hosting.sizingOptions = .preferredContentSize   // popover grows with «Ещё настройки»
+        popover.contentViewController = hosting
     }
 
     @objc private func statusClicked(_ sender: Any?) {
