@@ -490,6 +490,12 @@ struct SugrobMain {
     @MainActor private static func runDiagnostics(arguments: [String]) {
         do {
             let context = try MetalContext()
+            if arguments.contains("--bench") {
+                let data = try JSONSerialization.data(withJSONObject: Benchmark.run(arguments: arguments, context: context),
+                                                      options: [.prettyPrinted, .sortedKeys])
+                print(String(decoding: data, as: UTF8.self))
+                return
+            }
             let snapshot = WindowTracker.snapshot()
             let world = SnowWorld(width: 1440, height: 900)
             let snowmanPhase = arguments.firstIndex(of: "--snowman-demo").flatMap {

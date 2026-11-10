@@ -23,6 +23,16 @@ struct Preferences: Codable, Equatable {
     var snowGlobe = false
     /// Snow and its shadows pick up the wallpaper's colour.
     var wallpaperTint = true
+    /// «Авто» follows the calendar; otherwise one season all year.
+    var seasonMode: SeasonMode = .auto
+    /// Thin light strings along window top edges: dim, never on the active window.
+    var garlands = true
+    var garlandBrightness = 0.6
+    /// 20 Dec – 10 Jan: brighter garlands, countdown on 31 Dec, salute at midnight.
+    var newYear = true
+    /// Snowfall and wind follow the real weather in `weatherPlace` (Open-Meteo, opt-in).
+    var realWeather = false
+    var weatherPlace: WeatherPlace?
 
     init() {}
 
@@ -46,6 +56,12 @@ struct Preferences: Codable, Equatable {
         sounds = try c.decodeIfPresent(Bool.self, forKey: .sounds) ?? d.sounds
         snowGlobe = try c.decodeIfPresent(Bool.self, forKey: .snowGlobe) ?? d.snowGlobe
         wallpaperTint = try c.decodeIfPresent(Bool.self, forKey: .wallpaperTint) ?? d.wallpaperTint
+        seasonMode = (try? c.decodeIfPresent(SeasonMode.self, forKey: .seasonMode)) ?? d.seasonMode
+        garlands = try c.decodeIfPresent(Bool.self, forKey: .garlands) ?? d.garlands
+        garlandBrightness = min(1, max(0.15, try c.decodeIfPresent(Double.self, forKey: .garlandBrightness) ?? d.garlandBrightness))
+        newYear = try c.decodeIfPresent(Bool.self, forKey: .newYear) ?? d.newYear
+        realWeather = try c.decodeIfPresent(Bool.self, forKey: .realWeather) ?? d.realWeather
+        weatherPlace = try? c.decodeIfPresent(WeatherPlace.self, forKey: .weatherPlace)
     }
 
     static let defaults = Preferences()
@@ -65,10 +81,16 @@ final class SettingsStore: ObservableObject {
     @Published var capturing: CaptureKind?
     /// Нет разрешения на запись экрана — панель объясняет, где его включить.
     @Published var screenRecordingNeeded = false
+    /// Latest real weather while «Погода за окном» is on.
+    @Published var weather: WeatherReport?
+    /// Search progress or why the weather is stale; nil when all is well.
+    @Published var weatherStatus: String?
+    private(set) lazy var weatherController = WeatherController(store: self)
     var onClear: (() -> Void)?
     var onCapture: ((CaptureKind) -> Void)?
     var onSeed: (() -> Void)?
     private var saved: AnyCancellable?
+    private var weatherSync: AnyCancellable?
 
     init() {
         let data = UserDefaults.standard.data(forKey: "Sugrob.Preferences.v1")
@@ -77,12 +99,28 @@ final class SettingsStore: ObservableObject {
         saved = $preferences.dropFirst().debounce(for: .milliseconds(250), scheduler: RunLoop.main).sink { value in
             if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: "Sugrob.Preferences.v1") }
         }
+        weatherSync = $preferences
+            .map { WeatherSwitch(on: $0.realWeather, place: $0.weatherPlace) }
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.weatherController.sync() }
     }
+
+    private struct WeatherSwitch: Equatable { var on: Bool; var place: WeatherPlace? }
+
+    /// The season the scene shows right now.
+    var season: Season { preferences.seasonMode.resolve(on: Date()) }
+
+    /// New Year moment, if the New Year mode is on.
+    var holiday: Holiday { preferences.newYear ? Holiday.at(Date()) : .none }
+
+    /// Real weather in use (only while the toggle is on and a report arrived).
+    var activeWeather: WeatherReport? { preferences.realWeather ? weather : nil }
 
     var configuration: SnowConfiguration {
         var result = SnowConfiguration()
-        result.snowfall = preferences.snowfall
-        result.wind = preferences.wind
+        result.snowfall = activeWeather?.snowfall ?? preferences.snowfall
+        result.wind = activeWeather?.screenWind ?? preferences.wind
         result.accumulation = preferences.accumulation
         result.maxDepth = preferences.maxDepth
         result.quality = economyActive ? 0.55 : 1

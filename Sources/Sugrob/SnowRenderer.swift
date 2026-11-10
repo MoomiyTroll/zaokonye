@@ -150,8 +150,28 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
         previousTime = time
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
-              let command = context.queue.makeCommandBuffer(),
-              let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { inFlight.signal(); return }
+              let command = context.queue.makeCommandBuffer() else { inFlight.signal(); return }
+        encode(command: command, pass: pass)
+        command.present(drawable)
+        let semaphore = inFlight
+        command.addCompletedHandler { _ in semaphore.signal() }
+        command.commit(); frameIndex += 1
+    }
+
+    /// Diagnostics: one frame of the live path into an offscreen target.
+    func benchFrame(pass: MTLRenderPassDescriptor, delta: Double, completed: @escaping @Sendable (MTLCommandBuffer) -> Void) {
+        guard inFlight.wait(timeout: .now()) == .success else { return }
+        beforeFrame?()
+        world.update(delta: delta)
+        guard let command = context.queue.makeCommandBuffer() else { inFlight.signal(); return }
+        encode(command: command, pass: pass)
+        let semaphore = inFlight
+        command.addCompletedHandler { buffer in completed(buffer); semaphore.signal() }
+        command.commit(); frameIndex += 1
+    }
+
+    private func encode(command: MTLCommandBuffer, pass: MTLRenderPassDescriptor) {
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
         let vertices = SnowMesh.vertices(world: world, opacity: opacity)
         if !vertices.isEmpty {
             let length = vertices.count * MemoryLayout<GPUVertex>.stride
@@ -169,15 +189,11 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 encoder.setVertexBytes(&viewport, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
                 var time = shaderTime(world.elapsed)
                 encoder.setFragmentBytes(&time, length: MemoryLayout<Float>.stride, index: 0)
-                // Fragment buffer 1: wallpaper tint, sanitised so a bad value can't black out the snow.
                 var tintValue = SIMD4<Float>(Self.sanitized(tint), 1)
                 encoder.setFragmentBytes(&tintValue, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
             }
         }
-        encoder.endEncoding(); command.present(drawable)
-        let semaphore = inFlight
-        command.addCompletedHandler { _ in semaphore.signal() }
-        command.commit(); frameIndex += 1
+        encoder.endEncoding()
     }
 }

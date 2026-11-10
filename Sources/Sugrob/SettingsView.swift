@@ -75,6 +75,9 @@ struct SettingsView: View {
             captureSection
             actionBar
             if showMore {
+                SeasonWeatherCard(store: store)
+                    .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
+                                            removal: .opacity))
                 moreSettings
                     .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
                                             removal: .opacity))
@@ -128,6 +131,16 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("СНЕГОПАД").sectionTitleStyle()
             SnowfallPicker(selection: $store.preferences.snowfall)
+                .opacity(store.activeWeather == nil ? 1 : 0.55)
+                .disabled(store.activeWeather != nil)
+            if let report = store.activeWeather, let place = store.preferences.weatherPlace {
+                HStack(spacing: 6) {
+                    Image(systemName: "cloud.sun").font(.system(size: 10, weight: .medium))
+                    Text("\(place.name): \(report.summary)").lineLimit(1)
+                }
+                .font(.system(size: 10)).foregroundStyle(Night.accentText)
+                .padding(.leading, 2)
+            }
         }
     }
 
