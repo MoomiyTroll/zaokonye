@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var context: MetalContext?
     private var overlays: [DesktopOverlay] = []
     private var statusItem: NSStatusItem?
-    private let popover = NSPopover()
+    private var settingsPanel: SettingsPanelController?
     private var trackerTimer: Timer?
     private var subscription: AnyCancellable?
     private var observers: [NSObjectProtocol] = []
@@ -119,11 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.target = self; button.action = #selector(statusClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
-        popover.behavior = .transient
-        popover.animates = true
-        let hosting = NSHostingController(rootView: SettingsView(store: store, context: context))
-        hosting.sizingOptions = .preferredContentSize   // popover grows with «Ещё настройки»
-        popover.contentViewController = hosting
+        settingsPanel = SettingsPanelController(store: store, context: context)
     }
 
     @objc private func statusClicked(_ sender: Any?) {
@@ -141,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             preferences.target = self; menu.addItem(preferences)
             menu.addItem(NSMenuItem(title: "Выйти из Сугроба", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
-        } else if popover.isShown { popover.performClose(nil) } else { showPopover() }
+        } else if settingsPanel?.isShown == true { settingsPanel?.close() } else { showPopover() }
     }
 
     @objc private func togglePause() { store.paused.toggle() }
@@ -150,10 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openSettings() { showPopover() }
 
     private func showPopover() {
-        guard let button = statusItem?.button else { return }
-        NSApp.activate(ignoringOtherApps: true)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+        guard let button = statusItem?.button, let window = button.window else { return }
+        settingsPanel?.show(anchor: window.convertToScreen(button.convert(button.bounds, to: nil)))
     }
 
     private static func fingerprint(allScreens: Bool) -> String {
@@ -293,8 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onCapture = { [weak self] kind in
             guard let self else { return }
             // Панель не должна попасть в кадр: закрываем и ждём, пока она растает.
-            let wasShown = self.popover.isShown
-            if wasShown { self.popover.performClose(nil) }
+            let wasShown = self.settingsPanel?.isShown == true
+            if wasShown { self.settingsPanel?.close() }
             DispatchQueue.main.asyncAfter(deadline: .now() + (wasShown ? 0.35 : 0)) { self.capture?.start(kind) }
         }
         hotkeys.onAction = { [weak self] action in

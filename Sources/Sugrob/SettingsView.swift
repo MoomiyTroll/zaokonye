@@ -55,6 +55,9 @@ struct SettingsView: View {
             if abs(height - contentHeight) > 0.5 { contentHeight = height }
         }
         .frame(width: Night.panelWidth, height: min(contentHeight, heightLimit))
+        // The card's height follows «Ещё настройки» with the same spring as the content, so the
+        // panel grows and shrinks smoothly instead of jumping.
+        .animation(Night.morph, value: contentHeight)
         .background(NightBackdrop())
         .tint(Night.accent)
         .preferredColorScheme(.dark)
