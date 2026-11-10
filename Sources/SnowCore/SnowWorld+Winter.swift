@@ -328,8 +328,11 @@ extension SnowWorld {
                 dropIcicle(k, kick: Point(winterRandom.value(-25, 25), 0)); continue
             }
             if configuration.melting && activeSurfaceID == g.id {
-                icicles[k].length = max(min(icicle.length, 2), icicle.length - dt * 0.012)
-                icicles[k].drip += dt * winterRandom.value(0.12, 0.45)
+                // The active window thaws a little: icicles still grow, at half speed, and drip.
+                if support > 2 {
+                    icicles[k].length = min(icicle.targetLength, icicle.length + icicle.growthSpeed * 0.5 * dt * scale)
+                }
+                icicles[k].drip += dt * winterRandom.value(0.06, 0.2)
                 if icicles[k].drip >= 1 {
                     icicles[k].drip = 0
                     if drops.count < 40 {
@@ -352,8 +355,6 @@ extension SnowWorld {
             let g = surfaces[s].geometry
             // No icicles over the Dock: they would hang over its icons and take their clicks.
             if icicleFreeSurfaceIDs.contains(g.id) { continue }
-            // A thawing drift drips instead of freezing new icicles.
-            if configuration.melting && activeSurfaceID == g.id { continue }
             guard g.width > 60 else { continue }
             let present = icicles.reduce(0) { $0 + ($1.surfaceID == g.id ? 1 : 0) }
             guard present < max(1, min(6, Int(g.width / 110))), winterRandom.unit() < min(1, 0.05 * scale) else { continue }
