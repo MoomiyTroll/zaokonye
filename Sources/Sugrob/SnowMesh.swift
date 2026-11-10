@@ -46,6 +46,11 @@ enum SnowStyle {
     static let frost: Float = 13
     /// Frost haze near the corners. color.a = per-vertex opacity, the shader adds a crystalline grain.
     static let frostHaze: Float = 14
+    /// Twig (snowman arm). uv = (points along, −1 … 1 across), color = bark colour + opacity, `style.y` = seed.
+    static let twig: Float = 15
+    /// Knitted beanie. uv = −1 … 1 hat box (y down, rim at 1), color = yarn colour + opacity,
+    /// `style.y` = 0 for the hat, 1 for the pompom (uv = unit disc).
+    static let beanie: Float = 16
 }
 
 enum SnowMesh {
@@ -119,6 +124,7 @@ enum SnowMesh {
         for head in world.snowmanHeads {
             snowmanFace(&vertices, head: head, blink: world.blink(for: head), gaze: world.gaze(for: head), opacity: alpha)
         }
+        for snowman in world.snowmen { livingSnowman(&vertices, snowman, world: world, opacity: alpha) }
         return vertices
     }
 
@@ -429,6 +435,293 @@ enum SnowMesh {
         for (x, y) in corners {
             output.append(GPUVertex(position: point(p.x + x * rx, p.y + y * ry), uv: SIMD2(Float(x), Float(y)),
                                     color: color, style: SIMD2(style, parameter)))
+        }
+    }
+}
+
+// MARK: Living snowman
+
+extension SnowMesh {
+    private static let bark = SIMD3<Float>(0.34, 0.23, 0.15)
+    /// Deep indigo yarn; the pompom is cream, matching the scarf stripes.
+    private static let yarn = SIMD3<Float>(0.19, 0.24, 0.40)
+    private static let cream = SIMD3<Float>(0.94, 0.90, 0.83)
+    private static let wine = SIMD3<Float>(0.56, 0.13, 0.17)
+
+    static func livingSnowman(_ out: inout [GPUVertex], _ c: SnowmanCharacter, world: SnowWorld, opacity: Float) {
+        if c.state.isBroken { snowmanPieces(&out, c, world: world, opacity: opacity); return }
+        let rig = c.rig()
+        let rb = rig.baseRadius, rm = rig.middleRadius, rh = rig.headRadius
+        let white = SIMD4<Float>(1, 1, 1, opacity)
+        if c.state.isGrounded {
+            let fade = Float(max(0, 1 - c.lift / 14))
+            ellipse(&out, center: Point(rig.foot.x + rb * 0.08, rig.foot.y - 1.2), rx: rb * 1.15 * (1 + max(0, c.squash) * 0.5),
+                    ry: max(2.2, rb * 0.25), color: SIMD4(0, 0, 0, 0.34 * opacity * fade), style: SnowStyle.shadow)
+        }
+        // Arms go behind the body so their roots disappear into the middle ball.
+        twigArm(&out, from: rig.leftShoulder, to: rig.leftHand, seed: 0.31, opacity: opacity)
+        twigArm(&out, from: rig.rightShoulder, to: rig.rightHand, seed: 0.77, opacity: opacity)
+        ellipse(&out, center: rig.base, rx: rb * rig.baseScale.x, ry: rb * rig.baseScale.y, color: white,
+                style: SnowStyle.snowball, parameter: Float(rb))
+        ellipse(&out, center: Point(rig.middle.x + rm * 0.05, rig.middle.y + rm * rig.middleScale.y * 0.9),
+                rx: rm * 0.75, ry: max(1.8, rm * 0.2), color: SIMD4(0, 0, 0, 0.22 * opacity), style: SnowStyle.shadow)
+        ellipse(&out, center: rig.middle, rx: rm * rig.middleScale.x, ry: rm * rig.middleScale.y, color: white,
+                style: SnowStyle.snowball, parameter: Float(rm))
+        buttons(&out, center: rig.middle, r: rm, facing: c.facing, angle: rig.tilt, opacity: opacity)
+        ellipse(&out, center: Point(rig.head.x + rh * 0.05, rig.head.y + rh * rig.headScale.y * 0.9),
+                rx: rh * 0.72, ry: max(1.6, rh * 0.2), color: SIMD4(0, 0, 0, 0.2 * opacity), style: SnowStyle.shadow)
+        ellipse(&out, center: rig.head, rx: rh * rig.headScale.x, ry: rh * rig.headScale.y, color: white,
+                style: SnowStyle.snowball, parameter: Float(rh))
+        let headAngle = rig.tilt + rig.headTilt
+        livingScarf(&out, c, rig: rig, world: world, opacity: opacity)
+        let surprised = c.state == .falling || c.state == .held || c.state == .teetering
+        let tip = characterFace(&out, center: rig.head, r: rh, look: c.look, angle: headAngle, gaze: world.gaze(for: c),
+                                blink: world.blink(for: c), surprised: surprised, opacity: opacity)
+        if c.hatOn { beanie(&out, anchor: rig.hatAnchor, r: rh, angle: headAngle, opacity: opacity) }
+        if c.state == .sneezing, c.stateTime < 1.15 {
+            // A snowflake drifts down and settles on the carrot just before the sneeze.
+            let t = c.stateTime
+            let flake = t < 0.75 ? Point(tip.x + sin(t * 7) * 3 * (1 - t / 0.75), tip.y - 2 - 40 * (1 - t / 0.75)) : Point(tip.x, tip.y - 2)
+            disc(&out, at: flake, radius: 3.4, color: SIMD4(1, 1, 1, opacity), style: SnowStyle.crystal, parameter: Float(t * 0.8))
+        }
+    }
+
+    private static func rotated(_ center: Point, _ x: Double, _ y: Double, _ angle: Double) -> Point {
+        let c = cos(angle), s = sin(angle)
+        return Point(center.x + x * c - y * s, center.y + x * s + y * c)
+    }
+
+    private static func buttons(_ out: inout [GPUVertex], center: Point, r: Double, facing: Double, angle: Double, opacity: Float) {
+        let ink = SIMD4<Float>(1, 1, 1, opacity)
+        for k in -1...1 {
+            let p = rotated(center, facing * r * 0.13 * (1 - abs(Double(k)) * 0.2), Double(k) * r * 0.36, angle)
+            disc(&out, at: p, radius: max(1.0, r * 0.09), color: ink, style: SnowStyle.coal, parameter: 0)
+        }
+    }
+
+    /// Eyes, smile (or a round "o" when startled) and the carrot; returns the carrot tip.
+    @discardableResult
+    private static func characterFace(_ out: inout [GPUVertex], center h: Point, r: Double, look: Double, angle: Double,
+                                      gaze: Point, blink: Double, surprised: Bool, opacity: Float) -> Point {
+        let ink = SIMD4<Float>(1, 1, 1, opacity)
+        let facing = max(-1, min(1, look))
+        let turn = facing * r * 0.08
+        let eyeShift = Point(gaze.x * r * 0.06, gaze.y * r * 0.05)
+        let eye = max(1.3, r * 0.11) * (surprised ? 1.15 : 1)
+        let lid = max(0.14, 1 - blink * 0.86)
+        for side in [-1.0, 1.0] {
+            let squeeze = 1 - max(0, -side * facing) * 0.18
+            ellipse(&out, center: rotated(h, side * r * 0.29 * squeeze + turn + eyeShift.x, -r * 0.2 + eyeShift.y, angle),
+                    rx: eye * squeeze, ry: eye * lid, color: ink, style: SnowStyle.coal)
+        }
+        if surprised {
+            ellipse(&out, center: rotated(h, turn * 0.8, r * 0.45, angle), rx: max(1.1, r * 0.08), ry: max(1.3, r * 0.1),
+                    color: ink, style: SnowStyle.coal)
+        } else {
+            for k in -2...2 {
+                let u = Double(k)
+                disc(&out, at: rotated(h, u * r * 0.12 + turn * 0.8, r * (0.45 - 0.024 * u * u), angle),
+                     radius: max(0.75, r * 0.048), color: ink, style: SnowStyle.coal, parameter: 0)
+            }
+        }
+        let direction = facing >= 0 ? 1.0 : -1.0
+        let reach = r * 0.75 * max(0.22, abs(facing))
+        let top = rotated(h, turn - direction * r * 0.04, -r * 0.04, angle)
+        let bottom = rotated(h, turn - direction * r * 0.04, r * 0.2, angle)
+        let tip = rotated(h, turn + direction * reach, r * 0.1, angle)
+        carrotTriangle(&out, top: top, tip: tip, bottom: bottom, opacity: opacity)
+        return tip
+    }
+
+    private static func carrotTriangle(_ out: inout [GPUVertex], top: Point, tip: Point, bottom: Point, opacity: Float) {
+        let colors = SIMD4<Float>(1, 1, 1, opacity)
+        out.append(GPUVertex(position: point(top.x, top.y), uv: SIMD2(0, -1), color: colors, style: SIMD2(SnowStyle.carrot, 0)))
+        out.append(GPUVertex(position: point(tip.x, tip.y), uv: SIMD2(1, 0), color: colors, style: SIMD2(SnowStyle.carrot, 0)))
+        out.append(GPUVertex(position: point(bottom.x, bottom.y), uv: SIMD2(0, 1), color: colors, style: SIMD2(SnowStyle.carrot, 0)))
+    }
+
+    /// Knitted beanie with a pompom. `anchor` is the middle of the rim; the hat rises along −y rotated by `angle`.
+    private static func beanie(_ out: inout [GPUVertex], anchor: Point, r: Double, angle: Double, opacity: Float) {
+        let hw = r * 0.98, hh = r * 1.0, pad = 1.14
+        let color = SIMD4<Float>(yarn.x, yarn.y, yarn.z, opacity)
+        func vertex(_ u: Double, _ v: Double) -> GPUVertex {
+            let p = rotated(anchor, u * hw, (v - 1) / 2 * hh, angle)
+            return GPUVertex(position: point(p.x, p.y), uv: SIMD2(Float(u), Float(v)), color: color, style: SIMD2(SnowStyle.beanie, 0))
+        }
+        let a = vertex(-pad, -pad), b = vertex(pad, -pad), c = vertex(pad, pad), d = vertex(-pad, pad)
+        out.append(contentsOf: [a, b, c, a, c, d])
+        let pom = r * 0.3
+        let center = rotated(anchor, 0, -hh - pom * 0.15, angle)
+        let pomColor = SIMD4<Float>(cream.x, cream.y, cream.z, opacity)
+        for (x, y) in [(-1.15, -1.15), (1.15, -1.15), (1.15, 1.15), (-1.15, -1.15), (1.15, 1.15), (-1.15, 1.15)] {
+            out.append(GPUVertex(position: point(center.x + x * pom, center.y + y * pom), uv: SIMD2(Float(x), Float(y)),
+                                 color: pomColor, style: SIMD2(SnowStyle.beanie, 1)))
+        }
+    }
+
+    /// A stick arm: a slightly bent twig with a side fork and two tiny fingers at the hand.
+    private static func twigArm(_ out: inout [GPUVertex], from a: Point, to b: Point, seed: Float, opacity: Float) {
+        let length = a.distance(to: b)
+        guard length > 1.5 else { return }
+        let direction = Point((b.x - a.x) / length, (b.y - a.y) / length)
+        let width = max(1.2, length * 0.085)
+        twig(&out, from: a, to: b, w0: width, w1: width * 0.55, bend: 0.06, seed: seed, opacity: opacity)
+        func turned(_ angle: Double) -> Point {
+            let c = cos(angle), s = sin(angle)
+            return Point(direction.x * c - direction.y * s, direction.x * s + direction.y * c)
+        }
+        // Forks lean upwards whichever way the arm points.
+        let up = turned(0.6).y < turned(-0.6).y ? 1.0 : -1.0
+        let forkRoot = Point(a.x + direction.x * length * 0.55, a.y + direction.y * length * 0.55)
+        let fork = turned(0.62 * up)
+        twig(&out, from: forkRoot, to: Point(forkRoot.x + fork.x * length * 0.32, forkRoot.y + fork.y * length * 0.32),
+             w0: width * 0.6, w1: width * 0.32, bend: -0.1, seed: seed + 0.2, opacity: opacity)
+        for angle in [0.5, -0.45] {
+            let finger = turned(angle * up)
+            twig(&out, from: b, to: Point(b.x + finger.x * length * 0.2, b.y + finger.y * length * 0.2),
+                 w0: width * 0.5, w1: width * 0.3, bend: 0, seed: seed + Float(angle), opacity: opacity)
+        }
+    }
+
+    private static func twig(_ out: inout [GPUVertex], from a: Point, to b: Point, w0: Double, w1: Double, bend: Double,
+                             seed: Float, opacity: Float) {
+        let length = a.distance(to: b)
+        guard length > 0.5 else { return }
+        let normal = Point(-(b.y - a.y) / length, (b.x - a.x) / length)
+        let control = Point((a.x + b.x) / 2 + normal.x * bend * length, (a.y + b.y) / 2 + normal.y * bend * length)
+        let color = SIMD4<Float>(bark.x, bark.y, bark.z, opacity)
+        let segments = 3
+        var stations: [(Point, Point, Double, Double)] = []   // centre, normal, half width, along
+        for k in 0...segments {
+            let t = Double(k) / Double(segments)
+            let p = Point((1 - t) * (1 - t) * a.x + 2 * (1 - t) * t * control.x + t * t * b.x,
+                          (1 - t) * (1 - t) * a.y + 2 * (1 - t) * t * control.y + t * t * b.y)
+            let d = Point(2 * (1 - t) * (control.x - a.x) + 2 * t * (b.x - control.x),
+                          2 * (1 - t) * (control.y - a.y) + 2 * t * (b.y - control.y))
+            let dl = max(0.001, hypot(d.x, d.y))
+            // +0.8 pt beyond the visible width leaves room for the antialiased edge.
+            let half = (w0 + (w1 - w0) * t) / 2 + 0.8
+            stations.append((p, Point(-d.y / dl, d.x / dl), half, t * length))
+        }
+        for k in 0..<segments {
+            let (p0, n0, h0, l0) = stations[k], (p1, n1, h1, l1) = stations[k + 1]
+            let e0 = Float(h0 / (h0 - 0.8)), e1 = Float(h1 / (h1 - 0.8))
+            func vertex(_ p: Point, _ n: Point, _ h: Double, _ along: Double, _ side: Double, _ edge: Float) -> GPUVertex {
+                GPUVertex(position: point(p.x + n.x * h * side, p.y + n.y * h * side), uv: SIMD2(Float(along), Float(side) * edge),
+                          color: color, style: SIMD2(SnowStyle.twig, seed))
+            }
+            let v0 = vertex(p0, n0, h0, l0, -1, e0), v1 = vertex(p1, n1, h1, l1, -1, e1)
+            let v2 = vertex(p1, n1, h1, l1, 1, e1), v3 = vertex(p0, n0, h0, l0, 1, e0)
+            out.append(contentsOf: [v0, v1, v2, v0, v2, v3])
+        }
+    }
+
+    /// Scarf around the neck with a tail that streams against motion and with the wind.
+    private static func livingScarf(_ out: inout [GPUVertex], _ c: SnowmanCharacter, rig: SnowmanRig, world: SnowWorld, opacity: Float) {
+        let rh = rig.headRadius
+        let angle = rig.tilt
+        let neck = rotated(rig.head, 0, rh * 0.8, angle)
+        let color = SIMD4<Float>(wine.x, wine.y, wine.z, opacity)
+        let band = max(3, rh * 0.3)
+        var stations: [(Point, Double)] = []
+        var length = 0.0
+        for k in 0...6 {
+            let u = Double(k) / 6 * 2 - 1
+            let p = rotated(neck, u * rh * 0.84, rh * 0.1 * (1 - u * u), angle)
+            if let last = stations.last { length += last.0.distance(to: p) }
+            stations.append((p, length))
+        }
+        let normal = Point(-sin(angle), cos(angle))
+        for k in 0..<6 {
+            let (c0, l0) = stations[k], (c1, l1) = stations[k + 1]
+            let h = band / 2
+            let a = GPUVertex(position: point(c0.x - normal.x * h, c0.y - normal.y * h), uv: SIMD2(Float(l0), -1), color: color, style: SIMD2(SnowStyle.scarf, Float(length)))
+            let b = GPUVertex(position: point(c1.x - normal.x * h, c1.y - normal.y * h), uv: SIMD2(Float(l1), -1), color: color, style: SIMD2(SnowStyle.scarf, Float(length)))
+            let d = GPUVertex(position: point(c1.x + normal.x * h, c1.y + normal.y * h), uv: SIMD2(Float(l1), 1), color: color, style: SIMD2(SnowStyle.scarf, Float(length)))
+            let e = GPUVertex(position: point(c0.x + normal.x * h, c0.y + normal.y * h), uv: SIMD2(Float(l0), 1), color: color, style: SIMD2(SnowStyle.scarf, Float(length)))
+            out.append(contentsOf: [a, b, d, a, d, e])
+        }
+        // Tail: hangs down, streams back against the motion and with the wind, flutters a little.
+        let wind = world.configuration.wind.x
+        var drag = Point(-c.velocity.x * 0.0016 + wind * 0.9 - c.facing * 0.12, 1 - c.velocity.y * 0.0016)
+        if c.state == .walking { drag.x -= c.facing * 0.35 }
+        let base = atan2(drag.x, max(-0.6, drag.y))
+        let speed = hypot(c.velocity.x, c.velocity.y)
+        let amplitude = 0.06 + 0.2 * min(1, abs(wind) + speed / 500 + (c.state == .walking ? 0.4 : 0))
+        let time = world.elapsed
+        let tailLength = rh * 1.0, width = max(3, rh * 0.27)
+        var p = rotated(neck, -c.facing * rh * 0.3, rh * 0.02, angle)
+        var along = 0.0
+        var previousNormal: Point?
+        let segments = 3
+        for k in 0..<segments {
+            let phi = base * (0.75 + 0.12 * Double(k)) + sin(time * 9 + Double(c.id % 13) - Double(k) * 1.1) * amplitude
+            let step = tailLength / Double(segments)
+            let next = Point(p.x + sin(phi) * step, p.y + cos(phi) * step)
+            let n = Point(cos(phi), -sin(phi))
+            let n0 = previousNormal ?? n
+            let w0 = width / 2 * (1 - 0.08 * Double(k)), w1 = width / 2 * (1 - 0.08 * Double(k + 1))
+            let total = Float(tailLength)
+            let v0 = GPUVertex(position: point(p.x - n0.x * w0, p.y - n0.y * w0), uv: SIMD2(Float(along), -1), color: color, style: SIMD2(SnowStyle.scarf, total))
+            let v1 = GPUVertex(position: point(p.x + n0.x * w0, p.y + n0.y * w0), uv: SIMD2(Float(along), 1), color: color, style: SIMD2(SnowStyle.scarf, total))
+            let v2 = GPUVertex(position: point(next.x + n.x * w1, next.y + n.y * w1), uv: SIMD2(Float(along + step), 1), color: color, style: SIMD2(SnowStyle.scarf, total))
+            let v3 = GPUVertex(position: point(next.x - n.x * w1, next.y - n.y * w1), uv: SIMD2(Float(along + step), -1), color: color, style: SIMD2(SnowStyle.scarf, total))
+            out.append(contentsOf: [v0, v1, v2, v0, v2, v3])
+            p = next; along += step; previousNormal = n
+        }
+    }
+
+    /// A shattered (or reassembling) snowman: every part on its own.
+    private static func snowmanPieces(_ out: inout [GPUVertex], _ c: SnowmanCharacter, world: SnowWorld, opacity: Float) {
+        let white = SIMD4<Float>(1, 1, 1, opacity)
+        let order: [SnowmanPieceKind] = [.leftArm, .rightArm, .scarf, .base, .middle, .head, .carrot, .hat]
+        for kind in order {
+            guard let piece = c.pieces.first(where: { $0.kind == kind }) else { continue }
+            let p = piece.position
+            let direction = Point(cos(piece.angle), sin(piece.angle))
+            switch kind {
+            case .base, .middle, .head:
+                let r = piece.size
+                if piece.surfaceID != nil {
+                    ellipse(&out, center: Point(p.x + r * 0.08, p.y + r * 0.9), rx: r * 1.1, ry: max(2, r * 0.24),
+                            color: SIMD4(0, 0, 0, 0.3 * opacity), style: SnowStyle.shadow)
+                }
+                disc(&out, at: p, radius: r, color: white, style: SnowStyle.snowball, parameter: Float(r))
+                if kind == .middle { buttons(&out, center: p, r: r, facing: 1, angle: piece.angle, opacity: opacity) }
+                if kind == .head {
+                    characterFace(&out, center: p, r: r, look: c.state == .assembling ? c.look : 1, angle: piece.angle,
+                                  gaze: Point(), blink: c.state == .shattered ? 0.35 : 0, surprised: c.state == .shattered, opacity: opacity)
+                }
+            case .leftArm, .rightArm:
+                let half = piece.size / 2
+                twigArm(&out, from: Point(p.x - direction.x * half, p.y - direction.y * half),
+                        to: Point(p.x + direction.x * half, p.y + direction.y * half), seed: kind == .leftArm ? 0.31 : 0.77, opacity: opacity)
+            case .carrot:
+                let half = piece.size / 2, w = piece.size * 0.2
+                let normal = Point(-direction.y, direction.x)
+                let base = Point(p.x - direction.x * half, p.y - direction.y * half)
+                carrotTriangle(&out, top: Point(base.x - normal.x * w, base.y - normal.y * w),
+                               tip: Point(p.x + direction.x * half, p.y + direction.y * half),
+                               bottom: Point(base.x + normal.x * w, base.y + normal.y * w), opacity: opacity)
+            case .scarf:
+                let color = SIMD4<Float>(wine.x, wine.y, wine.z, opacity)
+                let length = piece.size, h = max(1.5, length * 0.11)
+                let normal = Point(-direction.y, direction.x)
+                for k in 0..<4 {
+                    let t0 = Double(k) / 4 - 0.5, t1 = Double(k + 1) / 4 - 0.5
+                    let wave0 = sin(t0 * 7 + piece.angle) * h * 0.6, wave1 = sin(t1 * 7 + piece.angle) * h * 0.6
+                    let c0 = Point(p.x + direction.x * t0 * length + normal.x * wave0, p.y + direction.y * t0 * length + normal.y * wave0)
+                    let c1 = Point(p.x + direction.x * t1 * length + normal.x * wave1, p.y + direction.y * t1 * length + normal.y * wave1)
+                    let l0 = Float((t0 + 0.5) * length), l1 = Float((t1 + 0.5) * length), total = Float(length)
+                    let v0 = GPUVertex(position: point(c0.x - normal.x * h, c0.y - normal.y * h), uv: SIMD2(l0, -1), color: color, style: SIMD2(SnowStyle.scarf, total))
+                    let v1 = GPUVertex(position: point(c1.x - normal.x * h, c1.y - normal.y * h), uv: SIMD2(l1, -1), color: color, style: SIMD2(SnowStyle.scarf, total))
+                    let v2 = GPUVertex(position: point(c1.x + normal.x * h, c1.y + normal.y * h), uv: SIMD2(l1, 1), color: color, style: SIMD2(SnowStyle.scarf, total))
+                    let v3 = GPUVertex(position: point(c0.x + normal.x * h, c0.y + normal.y * h), uv: SIMD2(l0, 1), color: color, style: SIMD2(SnowStyle.scarf, total))
+                    out.append(contentsOf: [v0, v1, v2, v0, v2, v3])
+                }
+            case .hat:
+                beanie(&out, anchor: p, r: piece.size, angle: piece.angle, opacity: opacity)
+            }
         }
     }
 }

@@ -3,8 +3,9 @@ using namespace metal;
 
 // Styles (style.x), see SnowStyle in SnowMesh.swift:
 // 0 flake, 1 snowball, 2 flat, 3 crystal, 4 drift/chunk, 5 contact shadow, 6 coal, 7 carrot, 8 scarf,
-// 9 icicle, 10 ice shard, 11 water drop, 12 snowball splat, 13 frost fern stroke, 14 frost haze.
-// Output is premultiplied alpha.
+// 9 icicle, 10 ice shard, 11 water drop, 12 snowball splat, 13 frost fern stroke, 14 frost haze,
+// 15 twig (snowman arm), 16 knitted beanie / pompom.
+// Output is premultiplied alpha. Fragment buffer 1 holds the wallpaper tint (float4, rgb used; 1,1,1 = none).
 
 struct SnowVertex {
     float2 position;
@@ -399,7 +400,74 @@ static float4 frostHaze(Raster in, float4 fragPos) {
     return premul(color, in.color.a * (0.6 + 0.5 * grain + 0.25 * crystals));
 }
 
-fragment float4 snowFragment(Raster in [[stage_in]], constant float &time [[buffer(0)]]) {
+static float4 twig(Raster in) {
+    float across = in.uv.y, along = in.uv.x, seed = in.style.y;
+    float aa = max(fwidth(across), 0.04);
+    float coverage = 1 - smoothstep(1 - aa, 1 + aa * 0.5, abs(across));
+    // Round stick lit from the upper left, rough bark streaks and a knot here and there.
+    float nz = sqrt(saturate(1 - across * across));
+    float light = saturate(0.5 + 0.5 * (nz * 0.55 - across * 0.45));
+    float3 color = in.color.rgb * (0.5 + 0.75 * light);
+    float bark = valueNoise(float2(along * 0.7 + seed * 31.0, across * 1.6 + seed * 7.0));
+    color *= 0.82 + 0.3 * bark;
+    float knot = smoothstep(0.86, 0.95, valueNoise(float2(along * 0.35 + seed * 13.0, 3.0)));
+    color *= 1 - knot * 0.35 * nz;
+    color += exp(-pow((across + 0.42) / 0.16, 2.0)) * 0.07;
+    return premul(color, in.color.a * coverage);
+}
+
+static float4 beanie(Raster in) {
+    float2 p = in.uv;
+    float3 L = normalize(float3(-0.55, -0.75, 0.62));
+    if (in.style.y > 0.5) {
+        // Pompom: fluffy edge, soft volume, fibre grain.
+        float r = length(p);
+        float a = atan2(p.y, p.x);
+        float fluff = 0.86 + 0.05 * sin(a * 9.0 + 0.7) + 0.04 * sin(a * 17.0 + 1.3) + 0.03 * sin(a * 29.0);
+        float aa = max(fwidth(r), 0.02);
+        float coverage = 1 - smoothstep(fluff - aa * 1.5, fluff + aa, r);
+        float z = sqrt(saturate(1 - r * r));
+        float diffuse = saturate(dot(float3(p, z), L) * 0.55 + 0.5);
+        float3 color = in.color.rgb * diffuse;
+        color *= 0.9 + 0.12 * valueNoise(p * 9.0 + 5.0);
+        return premul(color, in.color.a * coverage);
+    }
+    // Dome over a folded, ribbed cuff. Rim at v = 1, top at v = −1.
+    float aa = max(fwidth(p.x), 0.015) * 1.2;
+    float2 dq = float2(p.x / 0.97, (p.y - 0.38) / 1.38);
+    float dDome = p.y > 0.38 ? 1e3 : (length(dq) - 1.0) * 0.97;
+    float2 q = float2(abs(p.x) - 0.92, abs(p.y - 0.64) - 0.26);
+    float dBand = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.08;
+    float d = min(dDome, dBand);
+    float coverage = 1 - smoothstep(-aa, aa, d);
+    float cuff = smoothstep(0.31, 0.36, p.y);
+    float3 n = cuff > 0.5 ? normalize(float3(p.x * 0.8, 0.15, sqrt(saturate(1 - p.x * p.x * 0.64))))
+                          : normalize(float3(dq.x, dq.y, sqrt(saturate(1 - dot(dq, dq)))));
+    float diffuse = saturate(dot(n, L) * 0.6 + 0.45);
+    float3 color = in.color.rgb * mix(1.0, 0.86, cuff) * (0.55 + 0.6 * diffuse);
+    // Knit: stacked V stitches on the dome, vertical ribs on the cuff.
+    float column = p.x * 6.0;
+    float vstitch = abs(fract(p.y * 7.0 + abs(fract(column) - 0.5) * 1.2) - 0.5) * 2.0;
+    float rib = abs(fract(p.x * 7.5) - 0.5) * 2.0;
+    color *= mix(0.88 + 0.12 * smoothstep(0.15, 0.85, vstitch), 0.8 + 0.2 * smoothstep(0.1, 0.7, rib), cuff);
+    // The fold of the cuff casts a thin shadow on the dome.
+    color *= 1 - 0.3 * exp(-pow((p.y - 0.28) / 0.05, 2.0)) * (1 - cuff);
+    // Soft sheen of wool on the lit side.
+    color += pow(saturate(dot(n, normalize(L + float3(0, 0, 1)))), 12.0) * 0.06;
+    return premul(color, in.color.a * coverage);
+}
+
+// Wallpaper tint: shadows and mid-tones pick up the colour of the desktop, highlights stay white.
+static float4 applyTint(float4 c, float3 tint) {
+    if (c.a <= 0.0001) return c;
+    float3 rgb = c.rgb / c.a;
+    float luma = dot(rgb, float3(0.299, 0.587, 0.114));
+    float weight = (1 - smoothstep(0.6, 1.0, luma) * 0.8) * 0.75;
+    rgb *= mix(float3(1.0), tint, weight);
+    return float4(saturate(rgb) * c.a, c.a);
+}
+
+static float4 shade(Raster in, float time) {
     float style = in.style.x;
     if (style < 0.5) return flake(in);
     if (style < 1.5) return snowball(in);
@@ -415,5 +483,16 @@ fragment float4 snowFragment(Raster in [[stage_in]], constant float &time [[buff
     if (style < 11.5) return waterDrop(in);
     if (style < 12.5) return splat(in);
     if (style < 13.5) return frostStroke(in, in.position, time);
-    return frostHaze(in, in.position);
+    if (style < 14.5) return frostHaze(in, in.position);
+    if (style < 15.5) return twig(in);
+    return beanie(in);
+}
+
+fragment float4 snowFragment(Raster in [[stage_in]], constant float &time [[buffer(0)]],
+                             constant float4 &tint [[buffer(1)]]) {
+    float4 color = shade(in, time);
+    float style = in.style.x;
+    // Flat fills and coloured props (coal, carrot, scarf, twigs, hat) keep their own colours.
+    bool prop = (style > 1.5 && style < 2.5) || (style > 5.5 && style < 8.5) || style > 14.5;
+    return prop ? color : applyTint(color, tint.rgb);
 }

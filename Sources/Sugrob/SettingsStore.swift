@@ -61,7 +61,12 @@ final class SettingsStore: ObservableObject {
     @Published var economyActive = false
     /// Причина автопаузы (звонок, полный экран, мало заряда). Не трогает ручную паузу `paused`.
     @Published var autoPausedReason: PauseReason?
+    /// Снимок или гифка сейчас в работе.
+    @Published var capturing: CaptureKind?
+    /// Нет разрешения на запись экрана — панель объясняет, где его включить.
+    @Published var screenRecordingNeeded = false
     var onClear: (() -> Void)?
+    var onCapture: ((CaptureKind) -> Void)?
     var onSeed: (() -> Void)?
     private var saved: AnyCancellable?
 

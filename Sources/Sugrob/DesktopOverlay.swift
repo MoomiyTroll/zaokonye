@@ -16,6 +16,8 @@ final class SnowInteractionView: MTKView {
     override func mouseDown(with event: NSEvent) {
         guard let world else { return }
         let p = location(event)
+        // The living snowman can be picked up (or clicked) with any tool.
+        if world.grabSnowman(at: p, time: event.timestamp) { pushCursor(.closedHand); return }
         // Icicles break under a click with any tool.
         if world.breakIcicle(at: p) { return }
         switch tool() {
@@ -30,17 +32,22 @@ final class SnowInteractionView: MTKView {
     override func mouseDragged(with event: NSEvent) {
         guard let world else { return }
         let p = location(event)
-        if world.carving { world.carve(to: p) } else { world.drag(to: p, time: event.timestamp) }
+        if world.holdingSnowman {
+            world.dragSnowman(to: p, time: event.timestamp)
+        } else if world.carving { world.carve(to: p) } else { world.drag(to: p, time: event.timestamp) }
     }
     override func mouseUp(with event: NSEvent) {
         if pushedCursor { NSCursor.pop(); pushedCursor = false }
-        if world?.carving == true { world?.endCarve() } else { world?.endDrag(time: event.timestamp) }
+        if world?.holdingSnowman == true {
+            world?.releaseSnowman(time: event.timestamp)
+        } else if world?.carving == true { world?.endCarve() } else { world?.endDrag(time: event.timestamp) }
     }
     /// Ends a drag or groove left open when the tool changes or the overlay hides.
     func cancelInteraction() {
         if pushedCursor { NSCursor.pop(); pushedCursor = false }
         world?.endCarve()
         if world?.draggingID != nil { world?.endDrag() }
+        if world?.holdingSnowman == true { world?.releaseSnowman() }
     }
     private func location(_ event: NSEvent) -> Point {
         let p = convert(event.locationInWindow, from: nil)
@@ -138,7 +145,8 @@ final class DesktopOverlay {
         let movement = local.distance(to: lastPointer)
         let now = CACurrentMediaTime()
         let dt = min(0.1, max(1.0 / 240, now - lastPointerTime))
-        if movement > 0.75, movement < 240 {
+        // While the snowman is carried the mitten and shovel don't scrape the drifts under it.
+        if movement > 0.75, movement < 240, !world.holdingSnowman {
             let velocity = Point((local.x - lastPointer.x) / dt, (local.y - lastPointer.y) / dt)
             world.brush(at: local, tool: settings.preferences.tool, velocity: velocity)
         }

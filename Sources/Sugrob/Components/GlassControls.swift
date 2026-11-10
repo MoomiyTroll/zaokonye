@@ -163,6 +163,50 @@ struct ToolTiles: View {
     }
 }
 
+// MARK: - Capture
+
+/// Кнопка снимка/гифки: значок, подпись и сочетание клавиш справа.
+struct CaptureButton: View {
+    let title: String
+    let symbol: String
+    let shortcut: String
+    var busy = false
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(busy ? AnyShapeStyle(Color(hex: 0xFF6B7A)) : AnyShapeStyle(Night.metal))
+                    .symbolEffect(.pulse, isActive: busy)
+                    .frame(width: 16)
+                Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Night.snow.opacity(0.92))
+                    .lineLimit(1).fixedSize()
+                    .contentTransition(.opacity)
+                Spacer(minLength: 4)
+                Text(shortcut)
+                    .font(.system(size: 10, weight: .medium, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(Night.tertiary)
+                    .padding(.horizontal, 5).frame(height: 18)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.white.opacity(0.07)))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(.white.opacity(0.08), lineWidth: 0.5))
+                    .fixedSize()
+            }
+            .padding(.leading, 12).padding(.trailing, 8)
+            .frame(maxWidth: .infinity).frame(height: 40)
+            .contentShape(RoundedRectangle(cornerRadius: Night.controlRadius, style: .continuous))
+            .glassSurface(RoundedRectangle(cornerRadius: Night.controlRadius, style: .continuous),
+                          tint: busy ? Night.accent : nil, interactive: true, highlighted: busy)
+        }
+        .buttonStyle(PressableStyle())
+        .help(help)
+        .accessibilityLabel(title)
+        .accessibilityHint("Сочетание клавиш \(shortcut)")
+    }
+}
+
 // MARK: - Rows
 
 /// Строка с иконкой, подписью в одну строку и переключателем справа.

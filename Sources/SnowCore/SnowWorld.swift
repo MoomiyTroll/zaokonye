@@ -123,6 +123,12 @@ public final class SnowWorld {
     public internal(set) var particles: [SnowParticle] = []
     public internal(set) var surfaces: [SnowSurface] = []
     public internal(set) var balls: [Snowball] = []
+    /// Living snowmen (`configuration.livingSnowman`). Their balls leave `balls` when they come alive,
+    /// so `snowmanHeads` lists only static stacks.
+    public internal(set) var snowmen: [SnowmanCharacter] = []
+    var heldSnowmanID: UInt64?
+    var pendingLife: [UInt64: Double] = [:]
+    var lifeRandom = RandomSource(state: 0x534E_4F57_4D41_4E)
     public var chunks: [SnowChunk] { chunkSystem.chunks }
     public internal(set) var elapsed: Double = 0
     public internal(set) var draggingID: UInt64?
@@ -208,6 +214,26 @@ public final class SnowWorld {
                 balls[i].position.y += current.geometry.y - previous.geometry.y
             } else { balls[i].surfaceID = nil }
         }
+        // Living snowmen and their resting pieces ride along with their windows.
+        for i in snowmen.indices {
+            if let id = snowmen[i].surfaceID, id != 0, let previous = old[id],
+               let current = surfaces.first(where: { $0.geometry.id == id }), snowmen[i].state.isGrounded || snowmen[i].state == .assembling {
+                let dx = current.geometry.x - previous.geometry.x, dy = current.geometry.y - previous.geometry.y
+                snowmen[i].foot.x += dx; snowmen[i].foot.y += dy
+                for k in snowmen[i].pieces.indices {
+                    snowmen[i].pieces[k].position.x += dx; snowmen[i].pieces[k].position.y += dy
+                    snowmen[i].pieces[k].start.x += dx; snowmen[i].pieces[k].start.y += dy
+                }
+            }
+            for k in snowmen[i].pieces.indices {
+                guard let id = snowmen[i].pieces[k].surfaceID, id != 0, let previous = old[id],
+                      snowmen[i].state == .shattered else { continue }
+                if let current = surfaces.first(where: { $0.geometry.id == id }) {
+                    snowmen[i].pieces[k].position.x += current.geometry.x - previous.geometry.x
+                    snowmen[i].pieces[k].position.y += current.geometry.y - previous.geometry.y
+                } else { snowmen[i].pieces[k].surfaceID = nil }
+            }
+        }
     }
 
     public func seedSnow(depth: Double = 10) {
@@ -226,6 +252,7 @@ public final class SnowWorld {
             surfaces[i].age = 0; surfaces[i].spill = 0
         }
         balls.removeAll(); draggingID = nil; carving = false
+        snowmen.removeAll(); heldSnowmanID = nil; pendingLife.removeAll()
         chunkSystem.clear()
         particles.removeAll(where: \.debris)
         icicles.removeAll(); fallingIcicles.removeAll(); shards.removeAll(); drops.removeAll(); splats.removeAll()
@@ -285,6 +312,7 @@ public final class SnowWorld {
         guard tool == .mitten || tool == .shovel, p.x >= 0, p.x <= width, p.y >= 0, p.y <= height else { return }
         let radius = tool == .shovel ? 85.0 : 29.0
         var dust: [Point] = []
+        var scraped = 0.0
         for s in surfaces.indices {
             let geometry = surfaces[s].geometry
             guard abs(p.y - geometry.y) < radius + configuration.maxDepth else { continue }
@@ -297,6 +325,7 @@ public final class SnowWorld {
                     let oldTop = geometry.y - surfaces[s].depths[i]
                     let removed = surfaces[s].depths[i] * (1 - distance / radius)
                     surfaces[s].depths[i] -= removed
+                    scraped += removed
                     if removed > 0.6 {
                         removedSamples.append(RemovedSnowSample(x: x, top: oldTop, bottom: geometry.y - surfaces[s].depths[i]))
                     }
@@ -306,6 +335,8 @@ public final class SnowWorld {
             chunkSystem.detach(removedSamples, surfaceID: geometry.id, cursor: p, velocity: velocity, tool: tool)
         }
         for point in dust { burst(at: point) }
+        // One scrape event per brush stroke step: summed removed depth, 0 … 40 for the sound engine.
+        if scraped > 1.5 { emit(.scraped(at: p, amount: min(40, scraped))) }
         if tool == .mitten {
             for i in particles.indices where !particles[i].debris && particles[i].position.distance(to: p) < 42 {
                 let direction = particles[i].position.x >= p.x ? 1.0 : -1.0
@@ -317,8 +348,10 @@ public final class SnowWorld {
     /// Whether the overlay should take the mouse at `p`. Icicles are clickable with every tool;
     /// drifts and balls only with the snowball and finger tools.
     public func hitTest(_ p: Point, tool: SnowTool = .snowball) -> Bool {
-        if draggingID != nil || carving { return true }
+        if draggingID != nil || carving || heldSnowmanID != nil { return true }
         if icicleIndex(at: p) != nil { return true }
+        // The living snowman can be picked up with any tool.
+        if !snowmen.isEmpty, snowmanIndex(at: p) != nil { return true }
         guard tool == .snowball || tool == .finger else { return false }
         if tool == .snowball, balls.contains(where: { $0.position.distance(to: p) < $0.radius + 5 }) { return true }
         return surfaces.contains { surface in

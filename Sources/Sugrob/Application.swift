@@ -18,6 +18,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var tickCount: UInt64 = 0
     private var fastTrackingUntil: CFTimeInterval = 0
     private let contextWatcher = ContextWatcher()
+    private let hotkeys = Hotkeys()
+    private var capture: ScreenCapture?
+    private var sound: SoundEngine?
+    private var eventTimer: Timer?
+    private var globe: SnowGlobeWindow?
+    private var tintTimer: Timer?
+    private var tintGeneration = 0
+    private var lastTintKey = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -30,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, self.store.autoPausedReason != reason else { return }
             self.store.autoPausedReason = reason
         }
+        setupCapture()
         rebuildOverlays()
         subscription = store.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.applySettings() }
@@ -44,6 +53,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         trackerTimer = timer
         RunLoop.main.add(timer, forMode: .common)
         observeEnvironment()
+        startEventTimer()
+        let tint = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshTint(force: true) }
+        }
+        tintTimer = tint
+        RunLoop.main.add(tint, forMode: .common)
         let firstLaunch = !UserDefaults.standard.bool(forKey: "Sugrob.HasLaunched")
         if firstLaunch || ProcessInfo.processInfo.arguments.contains("--show-settings") || context == nil {
             UserDefaults.standard.set(true, forKey: "Sugrob.HasLaunched")
@@ -56,11 +71,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         trackerTimer?.invalidate()
+        eventTimer?.invalidate()
+        tintTimer?.invalidate()
+        hotkeys.unregister()
+        sound?.stop()
+        globe?.close()
         contextWatcher.setActive(false)
         overlays.forEach { $0.close() }
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            DistributedNotificationCenter.default().removeObserver(observer)
         }
     }
 
@@ -118,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlays = screens.map { DesktopOverlay(screen: $0, context: context, settings: store, snapshot: snapshot) }
         lastAllScreens = store.preferences.allScreens
         overlays.forEach { $0.applySettings(sleeping: hidden) }
+        globe?.ensureOnScreen()
+        refreshTint(force: true)
     }
 
     /// Автопауза (звонок, полный экран, мало заряда) убирает снег целиком, как сон Mac.
@@ -129,6 +152,128 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if lastAllScreens != store.preferences.allScreens { rebuildOverlays() }
         overlays.forEach { $0.applySettings(sleeping: hidden) }
         statusItem?.button?.appearsDisabled = !store.enabled || store.isEffectivelyPaused
+        applySound()
+        applyGlobe()
+        refreshTint(force: false)
+    }
+
+    // MARK: Photo and GIF
+
+    private func setupCapture() {
+        let capture = ScreenCapture(store: store)
+        self.capture = capture
+        Toast.anchor = { [weak self] in
+            guard let button = self?.statusItem?.button, let window = button.window else { return nil }
+            return window.convertToScreen(button.convert(button.bounds, to: nil))
+        }
+        store.onCapture = { [weak self] kind in
+            guard let self else { return }
+            // Панель не должна попасть в кадр: закрываем и ждём, пока она растает.
+            let wasShown = self.popover.isShown
+            if wasShown { self.popover.performClose(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (wasShown ? 0.35 : 0)) { self.capture?.start(kind) }
+        }
+        hotkeys.onAction = { [weak self] action in
+            self?.capture?.start(action == .photo ? .photo : .gif)
+        }
+        hotkeys.register()
+    }
+
+    // MARK: Sounds
+
+    private func startEventTimer() {
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.drainEvents() }
+        }
+        eventTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// События мира забираем всегда (очередь не растёт), а звучат они, только когда звуки включены.
+    private func drainEvents() {
+        let sound = (store.preferences.sounds && sound?.running == true) ? self.sound : nil
+        let span = NSScreen.screens.reduce(into: (minX: CGFloat.infinity, maxX: -CGFloat.infinity)) {
+            $0.minX = min($0.minX, $1.frame.minX); $0.maxX = max($0.maxX, $1.frame.maxX)
+        }
+        for overlay in overlays {
+            let events = overlay.world.drainEvents()
+            guard let sound, !events.isEmpty else { continue }
+            for event in events {
+                let x = overlay.screen.frame.minX + CGFloat(Self.position(of: event).x)
+                let pan = span.maxX > span.minX ? Float((x - span.minX) / (span.maxX - span.minX) * 2 - 1) : 0
+                sound.play(event, pan: pan)
+            }
+        }
+        sound?.tick()
+    }
+
+    private static func position(of event: SnowEvent) -> Point {
+        switch event {
+        case let .chunkLanded(p, _), let .driftShaken(p), let .icicleBroke(p), let .icicleShattered(p),
+             let .snowballSplat(p), let .snowmanJumped(p), let .snowmanShattered(p), let .snowmanAssembled(p),
+             let .scraped(p, _):
+            return p
+        }
+    }
+
+    private func applySound() {
+        if store.preferences.sounds {
+            if sound == nil { sound = SoundEngine() }
+            if sound?.running == false {
+                do { try sound?.start() } catch { store.errorMessage = "Звук: \(error.localizedDescription)" }
+            }
+            let wind = store.preferences.wind
+            sound?.setWind(strength: hypot(wind.x, wind.y), blizzard: store.preferences.snowfall == .blizzard,
+                           audible: store.enabled && !hidden && !store.paused)
+        } else {
+            sound?.stop()
+        }
+    }
+
+    // MARK: Snow globe
+
+    private func applyGlobe() {
+        if store.preferences.snowGlobe {
+            if globe == nil {
+                let globe = SnowGlobeWindow()
+                self.globe = globe
+                globe.show()
+            }
+            globe?.sim.paused = !store.enabled || hidden || store.paused
+        } else if let globe {
+            globe.close()
+            self.globe = nil
+        }
+    }
+
+    // MARK: Wallpaper tint
+
+    /// Пересчитывает оттенок снега под обои. Без `force` — только если сменились настройка или тема.
+    private func refreshTint(force: Bool) {
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let key = "\(store.preferences.wallpaperTint)-\(dark)-\(overlays.count)"
+        guard force || key != lastTintKey else { return }
+        lastTintKey = key
+        tintGeneration += 1
+        let generation = tintGeneration
+        guard store.preferences.wallpaperTint else {
+            overlays.forEach { $0.renderer.tint = WallpaperTint.neutral }
+            return
+        }
+        let jobs = overlays.map { (screen: $0.screen, url: NSWorkspace.shared.desktopImageURL(for: $0.screen)) }
+        Task.detached(priority: .utility) {
+            // Чтение и уменьшение обоев (бывают 6K HEIC) — не на главном потоке.
+            let tints = jobs.map { job -> SIMD3<Float> in
+                guard let url = job.url, let average = WallpaperTint.averageColor(of: url, dark: dark) else { return WallpaperTint.neutral }
+                return WallpaperTint.tint(from: average, dark: dark)
+            }
+            await MainActor.run { [weak self] in
+                guard let self, generation == self.tintGeneration else { return }
+                for (index, overlay) in self.overlays.enumerated() where index < tints.count && overlay.screen == jobs[index].screen {
+                    overlay.renderer.tint = tints[index]
+                }
+            }
+        }
     }
 
     private func trackerTick() {
@@ -160,6 +305,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             })
         }
         let workspace = NSWorkspace.shared.notificationCenter
+        observers.append(workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshTint(force: true) }
+        })
+        // Смена светлой/тёмной темы — динамические обои меняют кадр.
+        observers.append(DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshTint(force: true) }
+        })
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.sleeping = true; self?.applySettings() }
@@ -278,12 +431,75 @@ struct SugrobMain {
         for _ in 0..<20 { world.update(delta: 1.0 / 60) }
     }
 
+    /// `--snowman-demo <phase>`: a living snowman caught in one phase of its life, on its own desktop:
+    /// a low window (1), a tall window reaching the bottom of the screen (2) and a small low one (3).
+    /// Phases: idle, walk, jump, climb, teeter, fall, shattered, reassemble, sit, wave.
+    @MainActor private static func snowmanDemo(_ world: SnowWorld, phase: String) -> [String: Any] {
+        let frame = 1.0 / 60
+        func run(_ seconds: Double) { for _ in 0..<Int(seconds * 60) { world.update(delta: frame) } }
+        func runUntil(_ limit: Double, _ done: () -> Bool) { var t = 0.0; while t < limit, !done() { world.update(delta: frame); t += frame } }
+        var snowman: SnowmanCharacter? { world.snowmen.first }
+        world.setPointer(Point(-2000, -2000))
+        switch phase {
+        case "climb":
+            world.spawnSnowman(at: Point(800, 898))
+            world.snowmanPerform(.climbOrJump)
+            runUntil(8) { snowman?.state == .climbing }
+            run(4.2)
+        case "jump":
+            world.spawnSnowman(at: Point(1180, 898))
+            world.snowmanPerform(.climbOrJump)
+            runUntil(8) { snowman?.state == .jumping }
+            run(0.16)
+        case "walk":
+            world.spawnSnowman(at: Point(300, 470))
+            world.snowmanPerform(.walk(toX: 560))
+            run(1.15)
+        case "teeter", "fall":
+            world.spawnSnowman(at: Point(560, 470))
+            world.snowmanPerform(.walkOffEdge(direction: 1))
+            runUntil(8) { snowman?.state == .teetering }
+            run(phase == "teeter" ? 0.5 : 1.1 + 0.3)
+        case "shattered", "reassemble":
+            world.spawnSnowman(at: Point(560, 470))
+            world.snowmanPerform(.knockOff(velocity: Point(160, -200)))
+            runUntil(8) { snowman?.state == .shattered }
+            run(phase == "shattered" ? 0.3 : 0)
+            if phase == "reassemble" {
+                runUntil(8) { snowman?.state == .assembling }
+                run(0.62)
+            }
+        case "sit":
+            world.spawnSnowman(at: Point(400, 470))
+            world.snowmanPerform(.sit); run(1.2)
+        case "wave":
+            world.spawnSnowman(at: Point(400, 470))
+            world.setPointer(Point(470, 400))
+            world.snowmanPerform(.wave); run(0.55)
+        default:
+            world.spawnSnowman(at: Point(400, 470))
+            world.setPointer(Point(530, 380))
+            world.snowmanPerform(.idle(duration: 60)); run(1.4)
+        }
+        guard let c = snowman else { return ["snowman": "missing"] }
+        return ["snowmanState": c.state.rawValue, "snowmanFoot": [c.foot.x.rounded(), c.foot.y.rounded()],
+                "snowmanSurface": c.surfaceID.map { Int($0) } ?? -1, "snowmanPieces": c.pieces.count,
+                "snowmanEvents": world.drainEvents().map { "\($0)".components(separatedBy: "(").first ?? "" }]
+    }
+
     @MainActor private static func runDiagnostics(arguments: [String]) {
         do {
             let context = try MetalContext()
             let snapshot = WindowTracker.snapshot()
             let world = SnowWorld(width: 1440, height: 900)
-            world.setSurfaces(SurfaceResolver.resolve(windows: [
+            let snowmanPhase = arguments.firstIndex(of: "--snowman-demo").flatMap {
+                arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : "idle"
+            }
+            world.setSurfaces(SurfaceResolver.resolve(windows: snowmanPhase != nil ? [
+                WindowFrame(id: 1, rect: Rect(x: 140, y: 470, width: 520, height: 300)),
+                WindowFrame(id: 2, rect: Rect(x: 860, y: 300, width: 320, height: 600)),
+                WindowFrame(id: 3, rect: Rect(x: 1250, y: 790, width: 170, height: 110))
+            ] : [
                 WindowFrame(id: 1, rect: Rect(x: 130, y: 275, width: 650, height: 360)),
                 WindowFrame(id: 2, rect: Rect(x: 865, y: 450, width: 420, height: 300)),
                 WindowFrame(id: 3, rect: Rect(x: 440, y: 815, width: 560, height: 74))
@@ -298,8 +514,27 @@ struct SugrobMain {
             }
             if arguments.contains("--feature-demo") { featureDemo(world) }
             if arguments.contains("--shake") { shakeDemo(world) }
+            var snowmanReport: [String: Any] = [:]
+            if let snowmanPhase { snowmanReport = snowmanDemo(world, phase: snowmanPhase) }
+            // `--tint warm|cool|r,g,b`: wallpaper tint for the shader.
+            var tint = SIMD3<Float>(1, 1, 1)
+            if let index = arguments.firstIndex(of: "--tint"), arguments.indices.contains(index + 1) {
+                switch arguments[index + 1] {
+                case "warm": tint = SIMD3(1.0, 0.86, 0.7)
+                case "cool": tint = SIMD3(0.78, 0.88, 1.0)
+                default:
+                    let parts = arguments[index + 1].split(separator: ",").compactMap { Float($0) }
+                    if parts.count == 3 { tint = SIMD3(parts[0], parts[1], parts[2]) }
+                }
+            }
             if let index = arguments.firstIndex(of: "--render-preview"), arguments.indices.contains(index + 1) {
-                try context.renderPNG(world: world, to: URL(fileURLWithPath: arguments[index + 1]))
+                let scale = arguments.firstIndex(of: "--scale").flatMap { arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil } ?? 1
+                // Snowman demos show their window panes so climbing and falling read in the picture.
+                let panes = snowmanPhase == nil ? [] : world.surfaces.filter { $0.geometry.id != 0 }.map {
+                    Rect(x: $0.geometry.x, y: $0.geometry.y, width: $0.geometry.width, height: $0.geometry.height)
+                }
+                try context.renderPNG(world: world, to: URL(fileURLWithPath: arguments[index + 1]),
+                                      tint: SnowRenderer.sanitized(tint), scale: scale, backdrop: panes)
             }
             var report: [String: Any] = ["metal": context.device.name, "screens": NSScreen.screens.count,
                 "trackedWindows": snapshot.windowCount, "simulationFrames": 1200,
@@ -308,7 +543,8 @@ struct SugrobMain {
                 "icicles": world.icicles.count, "fallingIcicles": world.fallingIcicles.count, "shards": world.shards.count,
                 "drops": world.drops.count, "splats": world.splats.count, "frostSegments": world.frostSegments.count,
                 "vertices": SnowMesh.vertices(world: world, opacity: 1).count,
-                "meshMilliseconds": meshMilliseconds(world)]
+                "meshMilliseconds": meshMilliseconds(world), "snowmen": world.snowmen.count]
+            report.merge(snowmanReport) { _, new in new }
             if arguments.contains("--feature-demo") {
                 report["icicleRoots"] = world.icicles.compactMap { icicle -> [Double]? in
                     guard let g = world.surfaces.first(where: { $0.geometry.id == icicle.surfaceID })?.geometry else { return nil }

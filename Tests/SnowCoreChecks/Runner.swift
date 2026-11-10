@@ -41,7 +41,7 @@ func expectNil<T>(_ value: T?, file: StaticString = #filePath, line: UInt = #lin
 @main
 enum SnowCoreChecks {
     static func main() {
-        let geometry = GeometryTests(), physics = SnowPhysicsTests(), winter = WinterTests()
+        let geometry = GeometryTests(), physics = SnowPhysicsTests(), winter = WinterTests(), snowman = SnowmanTests()
         let checks: [(String, () -> Void)] = [
             ("Desktop Dock backdrop with three window sizes", geometry.testDesktopDockBackdropDoesNotHideOrdinaryWindows),
             ("Visible Dock and fullscreen apps", geometry.testVisibleDockAndFullscreenApplicationRemainSurfaces),
@@ -72,7 +72,20 @@ enum SnowCoreChecks {
             ("Thrown snowball splats on the window face", winter.testFlickThrowsBallThatSplatsOnWindowFace),
             ("Finger groove only while pressed", winter.testFingerCarvesLastingGrooveOnlyWhilePressed),
             ("Frost creeps, melts and recedes", winter.testFrostCreepsWhenIdleMeltsAndRecedes),
-            ("Living snowman", winter.testSnowmanBlinksAndFacesCursor)
+            ("Static snowman blinks and faces the cursor", winter.testSnowmanBlinksAndFacesCursor),
+            ("Finished snowman comes alive (and petrifies when off)", snowman.testCompletedSnowmanComesAliveAndCanBeSwitchedOff),
+            ("Climb target selection", snowman.testClimbTargetSelection),
+            ("Jump lands on a higher window", snowman.testJumpLandsOnHigherWindow),
+            ("Climbs a window side onto its top", snowman.testClimbsWindowSideOntoTop),
+            ("High fall shatters, pieces reassemble", snowman.testHighFallShattersAndReassembles),
+            ("Short fall lands on its feet", snowman.testShortFallLandsOnFeet),
+            ("Soft drop lands, hard throw shatters", snowman.testSoftDropLandsAndHardThrowShatters),
+            ("Throw into a window side shatters", snowman.testThrowIntoWindowSideShatters),
+            ("Click makes a happy hop", snowman.testClickMakesHappyHop),
+            ("Shaking the window knocks it off", snowman.testShakeKnocksSnowmanOff),
+            ("Rides a moving window", snowman.testRidesMovingWindow),
+            ("Autonomous life stays on surfaces", snowman.testAutonomousLifeStaysOnSurfaces),
+            ("Mitten and shovel emit scrape events", snowman.testBrushEmitsScrapeEvents)
         ]
         let start = Date()
         for (name, body) in checks {

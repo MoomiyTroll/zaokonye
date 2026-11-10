@@ -69,6 +69,7 @@ extension SnowWorld {
             dropIcicle(k, kick: Point(velocity.x * 0.25 + winterRandom.value(-50, 50), winterRandom.value(-40, 10)))
         }
         toppleBalls(on: g.id, velocity: velocity)
+        knockSnowmen(off: g.id, velocity: velocity)
     }
 
     func toppleBalls(on surfaceID: UInt32, velocity: Point) {
@@ -660,6 +661,7 @@ extension SnowWorld {
     // MARK: Snowman life
 
     func updateSnowmen(dt: Double) {
+        updateLivingSnowmen(dt: dt)
         guard let pointer, balls.count >= 3 else { return }
         for head in snowmanHeads {
             guard let i = balls.firstIndex(where: { $0.id == head.id }) else { continue }
@@ -670,8 +672,10 @@ extension SnowWorld {
     }
 
     /// 0 = eyes open … 1 = closed. Each snowman blinks every few seconds for ~120 ms, sometimes twice.
-    public func blink(for ball: Snowball) -> Double {
-        let h = Self.unitHash(ball.id)
+    public func blink(for ball: Snowball) -> Double { blinkValue(id: ball.id) }
+
+    func blinkValue(id: UInt64) -> Double {
+        let h = Self.unitHash(id)
         let period = 3.2 + 2.6 * h
         let t = (elapsed + h * 17).truncatingRemainder(dividingBy: period)
         let duration = 0.12

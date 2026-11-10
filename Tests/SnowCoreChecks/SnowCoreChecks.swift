@@ -466,6 +466,8 @@ final class WinterTests {
 
     func testSnowmanBlinksAndFacesCursor() {
         let world = world()
+        // The static (non-living) snowman: blinks in place and turns its head after the cursor.
+        world.configuration.livingSnowman = false
         func makeBall(at x: Double, support: Snowball?) {
             world.seedSnow(depth: 18)
             let start = Point(x, 193)

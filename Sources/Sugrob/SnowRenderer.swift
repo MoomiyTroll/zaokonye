@@ -39,8 +39,12 @@ final class MetalContext {
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
-    func renderPNG(world: SnowWorld, to url: URL) throws {
-        let width = Int(world.width), height = Int(world.height)
+    /// Diagnostics render. `scale` 2 matches a Retina display; `backdrop` draws plain window panes
+    /// behind the snow so poses next to windows read in the picture.
+    func renderPNG(world: SnowWorld, to url: URL, tint: SIMD3<Float> = SIMD3(1, 1, 1), scale: Int = 1,
+                   backdrop: [Rect] = []) throws {
+        let scale = max(1, min(4, scale))
+        let width = Int(world.width) * scale, height = Int(world.height) * scale
         let rowBytes = (width * 4 + 255) & ~255
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
         descriptor.usage = [.renderTarget]; descriptor.storageMode = .private
@@ -54,14 +58,28 @@ final class MetalContext {
             ? MTLClearColor(red: 0.86, green: 0.88, blue: 0.9, alpha: 1)
             : MTLClearColor(red: 0.045, green: 0.075, blue: 0.09, alpha: 1)
         if let encoder = command.makeRenderCommandEncoder(descriptor: pass) {
-            let vertices = SnowMesh.vertices(world: world, opacity: 1)
+            let light = CommandLine.arguments.contains("--light")
+            let pane: SIMD4<Float> = light ? SIMD4(0.975, 0.975, 0.98, 1) : SIMD4(0.12, 0.135, 0.16, 1)
+            let bar: SIMD4<Float> = light ? SIMD4(0.92, 0.925, 0.935, 1) : SIMD4(0.165, 0.18, 0.21, 1)
+            var vertices: [GPUVertex] = []
+            for rect in backdrop {
+                for (r, color) in [(rect, pane), (Rect(x: rect.x, y: rect.y, width: rect.width, height: min(28, rect.height)), bar)] {
+                    func v(_ x: Double, _ y: Double) -> GPUVertex {
+                        GPUVertex(position: SIMD2(Float(x), Float(y)), uv: .zero, color: color, style: SIMD2(SnowStyle.flat, 0))
+                    }
+                    vertices.append(contentsOf: [v(r.x, r.y), v(r.maxX, r.y), v(r.maxX, r.maxY), v(r.x, r.y), v(r.maxX, r.maxY), v(r.x, r.maxY)])
+                }
+            }
+            vertices += SnowMesh.vertices(world: world, opacity: 1)
             if !vertices.isEmpty, let buffer = device.makeBuffer(bytes: vertices, length: vertices.count * MemoryLayout<GPUVertex>.stride, options: []) {
-                var viewport = SIMD2<Float>(Float(width), Float(height))
+                var viewport = SIMD2<Float>(Float(world.width), Float(world.height))
                 encoder.setRenderPipelineState(pipeline)
                 encoder.setVertexBuffer(buffer, offset: 0, index: 0)
                 encoder.setVertexBytes(&viewport, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
                 var time = shaderTime(world.elapsed)
                 encoder.setFragmentBytes(&time, length: MemoryLayout<Float>.stride, index: 0)
+                var tintValue = SIMD4<Float>(tint, 1)
+                encoder.setFragmentBytes(&tintValue, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
             }
             encoder.endEncoding()
@@ -116,6 +134,11 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     }
 
     func resetClock() { previousTime = 0 }
+
+    static func sanitized(_ tint: SIMD3<Float>) -> SIMD3<Float> {
+        let finite = SIMD3<Float>(tint.x.isFinite ? tint.x : 1, tint.y.isFinite ? tint.y : 1, tint.z.isFinite ? tint.z : 1)
+        return simd_clamp(finite, SIMD3(repeating: 0.4), SIMD3(repeating: 1.2))
+    }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
@@ -146,6 +169,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 encoder.setVertexBytes(&viewport, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
                 var time = shaderTime(world.elapsed)
                 encoder.setFragmentBytes(&time, length: MemoryLayout<Float>.stride, index: 0)
+                // Fragment buffer 1: wallpaper tint, sanitised so a bad value can't black out the snow.
+                var tintValue = SIMD4<Float>(Self.sanitized(tint), 1)
+                encoder.setFragmentBytes(&tintValue, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
             }
         }

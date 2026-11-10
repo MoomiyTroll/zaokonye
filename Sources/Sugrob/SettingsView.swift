@@ -72,6 +72,7 @@ struct SettingsView: View {
                       isOn: $store.preferences.accumulation)
                 .padding(.horizontal, 12)
                 .glassSurface(RoundedRectangle(cornerRadius: Night.controlRadius, style: .continuous))
+            captureSection
             actionBar
             if showMore {
                 moreSettings
@@ -221,6 +222,54 @@ struct SettingsView: View {
         .glassGroup(spacing: 8)
     }
 
+    // MARK: Photo and GIF
+
+    private var captureSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("ФОТО И ГИФКА").sectionTitleStyle()
+            HStack(spacing: 8) {
+                CaptureButton(title: "Снимок", symbol: "camera.fill", shortcut: "⌃⌥⌘S",
+                              busy: store.capturing == .photo,
+                              help: "Снимок экрана со снегом — на рабочий стол и в буфер обмена") {
+                    store.onCapture?(.photo)
+                }
+                CaptureButton(title: store.capturing == .gif ? "Запись…" : "Гифка 5 с", symbol: "record.circle",
+                              shortcut: "⌃⌥⌘G", busy: store.capturing == .gif,
+                              help: "Пятисекундная гифка экрана со снегом — на рабочий стол") {
+                    store.onCapture?(.gif)
+                }
+            }
+            .glassGroup(spacing: 8)
+            .disabled(store.capturing != nil)
+            if store.screenRecordingNeeded {
+                permissionCard.transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(Night.morph, value: store.screenRecordingNeeded)
+    }
+
+    private var permissionCard: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "lock.shield")
+                .font(.system(size: 13, weight: .medium)).foregroundStyle(Night.warning).frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Нужна запись экрана").font(.system(size: 12, weight: .medium)).foregroundStyle(Night.snow).lineLimit(1)
+                Text("Разрешите Сугробу в Настройках").font(.system(size: 10)).foregroundStyle(Night.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Button { ScreenCapture.openPrivacySettings() } label: {
+                Text("Открыть").font(.system(size: 11, weight: .semibold)).foregroundStyle(Night.snow)
+                    .padding(.horizontal, 12).frame(height: 26)
+                    .glassSurface(Capsule(), tint: Night.accent, interactive: true)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PressableStyle())
+            .help("Настройки системы › Конфиденциальность и безопасность › Запись экрана")
+        }
+        .padding(.horizontal, 12).frame(height: 48)
+        .glassSurface(RoundedRectangle(cornerRadius: Night.controlRadius, style: .continuous), tint: Night.warning.opacity(0.22))
+    }
+
     private var moreSettings: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("ЕЩЁ НАСТРОЙКИ").sectionTitleStyle()
@@ -249,6 +298,15 @@ struct SettingsView: View {
             SwitchRow(title: "Сосульки", symbol: "thermometer.snowflake", isOn: $store.preferences.icicles)
             divider
             SwitchRow(title: "Иней, когда Mac простаивает", symbol: "sparkles", isOn: $store.preferences.frost)
+            divider
+            SwitchRow(title: "Живой снеговик", symbol: "figure.wave", isOn: $store.preferences.livingSnowman)
+            divider
+            SwitchRow(title: "Звуки", subtitle: "Тихий хруст, звон сосулек, ветер",
+                      symbol: "speaker.wave.2", isOn: $store.preferences.sounds)
+            divider
+            SwitchRow(title: "Снежный шар на рабочем столе", symbol: "snowflake.circle", isOn: $store.preferences.snowGlobe)
+            divider
+            SwitchRow(title: "Цвет снега под обои", symbol: "paintpalette", isOn: $store.preferences.wallpaperTint)
             divider
             SwitchRow(title: "Автопауза", subtitle: "Звонки, полный экран, мало заряда",
                       symbol: "pause.circle", isOn: $store.preferences.autoPause)
