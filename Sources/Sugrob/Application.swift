@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var observers: [NSObjectProtocol] = []
     private var sleeping = false
     private var lastAllScreens = true
+    private var tickCount: UInt64 = 0
+    private var fastTrackingUntil: CFTimeInterval = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -27,8 +29,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         subscription = store.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.applySettings() }
         }
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshWindows() }
+        // Adaptive tracking: a cheap 60 Hz tick decides whether to read WindowServer.
+        // While a mouse button is held (window drag) or right after a change, windows are
+        // read every tick, so drifts follow a dragged window without visible lag.
+        // When the desktop is calm the rate falls back to 4 Hz.
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackerTick() }
         }
         trackerTimer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -113,10 +119,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.button?.appearsDisabled = !store.enabled || store.paused
     }
 
-    private func refreshWindows() {
+    private func trackerTick() {
+        guard store.enabled, !sleeping else { return }
+        tickCount &+= 1
+        let now = CACurrentMediaTime()
+        let interacting = NSEvent.pressedMouseButtons != 0 || now < fastTrackingUntil
+        guard interacting || tickCount % 15 == 0 else { return }
+        refreshWindows(now: now)
+    }
+
+    private func refreshWindows(now: CFTimeInterval = CACurrentMediaTime()) {
         guard store.enabled, !sleeping else { return }
         let snapshot = WindowTracker.snapshot()
-        overlays.forEach { $0.update(snapshot: snapshot) }
+        var changed = false
+        for overlay in overlays where overlay.update(snapshot: snapshot) { changed = true }
+        // Window animations (tiling, minimise, Mission Control) run without a held button.
+        if changed { fastTrackingUntil = now + 0.6 }
     }
 
     private func observeEnvironment() {

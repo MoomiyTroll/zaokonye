@@ -84,11 +84,14 @@ final class DesktopOverlay {
         }
     }
 
-    func update(snapshot: DesktopSnapshot) {
+    /// Returns true when any surface on this screen moved, appeared or disappeared.
+    @discardableResult
+    func update(snapshot: DesktopSnapshot) -> Bool {
         let next = WindowTracker.surfaces(for: screen, snapshot: snapshot)
-        guard next != geometry else { return }
+        guard next != geometry else { return false }
         geometry = next; world.setSurfaces(next)
         if view.isPaused, settings.enabled { view.draw() }
+        return true
     }
 
     func clear() { world.clear(); if view.isPaused { view.draw() } }
