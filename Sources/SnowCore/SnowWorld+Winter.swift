@@ -49,6 +49,7 @@ extension SnowWorld {
 
     /// The drift breaks up and falls off in pieces; icicles snap, balls and snowmen topple.
     func shakeOff(_ s: Int) {
+        markDisturbed()
         let g = surfaces[s].geometry
         var samples: [RemovedSnowSample] = []
         var dust: [Point] = []
@@ -95,6 +96,7 @@ extension SnowWorld {
 
     /// While a window is dragged, the loose top layer lags: it creeps to the trailing edge and spills off it.
     func dragLag(_ s: Int, dt: Double) {
+        markDisturbed()
         let g = surfaces[s].geometry
         let vx = surfaces[s].velocity.x
         let rate = min(0.7, (abs(vx) - 90) / 1400) * dt * 5
@@ -136,13 +138,14 @@ extension SnowWorld {
     // MARK: Drift age and thaw
 
     func updateThaw(dt: Double) {
-        let decayPacked = step % 30 == 0
+        // Called in batches (a few times a second): pressed snow relaxes by 0.55 % per half second.
+        let packedDecay = pow(0.9945, dt / 0.5)
         for s in surfaces.indices where surfaces[s].geometry.id != 0 {
             var sum = 0.0, count = 0
             for i in surfaces[s].depths.indices where surfaces[s].geometry.exposed[i] {
                 sum += surfaces[s].depths[i]; count += 1
-                if decayPacked, surfaces[s].packed[i] > 0 {
-                    surfaces[s].packed[i] = surfaces[s].packed[i] < 0.02 ? 0 : surfaces[s].packed[i] * 0.9945
+                if surfaces[s].packed[i] > 0 {
+                    surfaces[s].packed[i] = surfaces[s].packed[i] < 0.02 ? 0 : surfaces[s].packed[i] * packedDecay
                 }
             }
             let mean = count > 0 ? sum / Double(count) : 0
@@ -321,6 +324,8 @@ extension SnowWorld {
         guard step % 30 == 0, icicles.count < 40 else { return }
         for s in surfaces.indices where surfaces[s].geometry.id != 0 && surfaces[s].age * scale > 75 {
             let g = surfaces[s].geometry
+            // No icicles over the Dock: they would hang over its icons and take their clicks.
+            if icicleFreeSurfaceIDs.contains(g.id) { continue }
             // A thawing drift drips instead of freezing new icicles.
             if configuration.melting && activeSurfaceID == g.id { continue }
             guard g.width > 60 else { continue }
@@ -523,6 +528,7 @@ extension SnowWorld {
     }
 
     public func carve(to p: Point) {
+        markDisturbed()
         guard carving else { return }
         let distance = p.distance(to: lastCarve)
         guard distance > 0.25 else { return }
@@ -643,6 +649,9 @@ extension SnowWorld {
             }
         }
     }
+
+    /// Cursor-melt grid (20 pt cells); changes when the cursor melts frost or the holes freeze over.
+    public var frostMeltField: [Float] { frostMelt }
 
     /// 0 = frosted, 1 = melted clear by the cursor. Bilinear over a 20 pt grid.
     public func frostClearance(at p: Point) -> Double {

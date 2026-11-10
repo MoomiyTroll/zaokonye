@@ -158,6 +158,10 @@ final class WeatherController {
     private var timer: Timer?
     private var task: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
+    /// Retry steps after a failed refresh: 30 s, 2 min, 5 min, then the regular 30-minute cycle.
+    private static let retryDelays: [Double] = [30, 120, 300]
+    private var retryIndex = 0
+    private var retryWork: DispatchWorkItem?
 
     init(store: SettingsStore) {
         self.store = store
@@ -176,12 +180,14 @@ final class WeatherController {
             self.timer = timer
             wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                                                                              object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh() }
+                // The network needs a few seconds after wake.
+                MainActor.assumeIsolated { self?.schedule(after: 5) }
             }
             refresh()
         } else if !wanted, timer != nil {
             timer?.invalidate(); timer = nil
             task?.cancel(); task = nil
+            retryWork?.cancel(); retryWork = nil; retryIndex = 0
             if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
             wakeObserver = nil
             store.weather = nil
@@ -209,6 +215,13 @@ final class WeatherController {
         }
     }
 
+    private func schedule(after seconds: Double) {
+        retryWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
+        retryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
     func refresh() {
         guard let store, store.preferences.realWeather, let place = store.preferences.weatherPlace else { return }
         task?.cancel()
@@ -218,10 +231,16 @@ final class WeatherController {
                 guard !Task.isCancelled else { return }
                 self?.store?.weather = report
                 self?.store?.weatherStatus = nil
+                self?.retryIndex = 0
             } catch {
-                guard !Task.isCancelled else { return }
-                // Keep the last good report; only say why it is stale.
-                self?.store?.weatherStatus = error.localizedDescription
+                guard !Task.isCancelled, let self else { return }
+                // Keep the last good report (it expires after 3 h); say why and retry with backoff.
+                let stale = self.store?.weather.map { Date().timeIntervalSince($0.fetchedAt) > 3 * 3600 } ?? false
+                self.store?.weatherStatus = error.localizedDescription + (stale ? " — данные устарели" : "")
+                if self.retryIndex < Self.retryDelays.count {
+                    self.schedule(after: Self.retryDelays[self.retryIndex])
+                    self.retryIndex += 1
+                }
             }
         }
     }

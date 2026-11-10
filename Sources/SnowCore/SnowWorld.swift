@@ -5,11 +5,13 @@ public enum Snowfall: String, Codable, CaseIterable, Sendable {
     public var title: String {
         switch self { case .light: return "Лёгкий"; case .steady: return "Ровный"; case .blizzard: return "Метель" }
     }
+    /// Simulated flakes born per second (per 1.25 M square points). These are the few that land on drifts
+    /// and react to the mitten; the bulk of the snowfall is drawn by the GPU (`snowFields`).
     public var birthRate: Double {
-        switch self { case .light: return 24; case .steady: return 65; case .blizzard: return 155 }
+        switch self { case .light: return 10; case .steady: return 18; case .blizzard: return 40 }
     }
     public var speed: Double {
-        switch self { case .light: return 0.7; case .steady: return 1; case .blizzard: return 1.65 }
+        switch self { case .light: return 0.7; case .steady: return 1; case .blizzard: return 1.9 }
     }
 }
 
@@ -72,9 +74,12 @@ public struct SnowSurface: Sendable {
     var pendingShift = Point()
     var lastSign = (x: 0, y: 0)
     var spill = 0.0
+    /// Per bin: 1 open sky, 0.1 sheltered by an edge above, 0 covered (analytic accumulation).
+    var exposure: [Double]
     init(geometry: SurfaceGeometry, depths: [Double]) {
         self.geometry = geometry; self.depths = depths
         packed = Array(repeating: 0, count: depths.count)
+        exposure = geometry.exposed.map { $0 ? 1 : 0 }
     }
     public func height(at x: Double) -> Double? {
         guard let i = geometry.bin(at: x), geometry.exposed[i] else { return nil }
@@ -169,8 +174,40 @@ public final class SnowWorld {
     var inputIdle = 0.0
     var strongInputAge = Double.infinity
     var pointerTravel = 0.0
+    /// Clocks of the GPU snowfall (`snowFields`).
+    public internal(set) var field = SnowFieldState()
+    /// 0 … 1: the mitten pushes GPU flakes away from the cursor while it moves.
+    public internal(set) var pointerPush = 0.0
+    /// Living snowmen keep the tops of their hats below this y (e.g. under a header on iPhone).
+    public var characterCeiling = 0.0
+    /// Height of the menu bar (Mac): drifts never rise into it and the overlay never takes clicks there.
+    public var topInset = 0.0
+    /// Surfaces that never grow icicles (the Dock).
+    public var icicleFreeSurfaceIDs: Set<UInt32> = []
+    /// Drifts of windows that left the screen (other Space, minimised, hidden), restored when they return.
+    var retired: [UInt32: RetiredDrift] = [:]
+    static let retiredLifetime = 30.0 * 60
+    static let retiredLimit = 64
+    let fieldSeed: UInt32
+    var shelterSlant = 0.0
+    var accumulationTimer = 0.0
+    var settleTimer = 0.0
+    /// Last time something reshaped a drift by hand (brush, drag, groove, chunk, shake): drifts settle at
+    /// 15 Hz for a few seconds after that, otherwise in the 4 Hz batch.
+    var lastDisturbance = -Double.infinity
+    /// Landed simulated flakes, applied to the drifts in the next batch.
+    var pendingDeposits: [(id: UInt32, bin: Int, amount: Double)] = []
+
+    func markDisturbed() { lastDisturbance = elapsed }
     static let frostCell = 20.0
     let frostSeed: UInt64
+
+    struct RetiredDrift {
+        var depths: [Double]
+        var packed: [Double]
+        var age: Double
+        var retiredAt: Double
+    }
 
     public init(width: Double, height: Double, seed: UInt64 = 0x57494E544552) {
         self.width = max(1, width); self.height = max(1, height)
@@ -178,10 +215,11 @@ public final class SnowWorld {
         winterRandom = RandomSource(state: (seed ^ 0x49434943) | 1)
         frostSeed = (seed &* 0x9E37_79B9) ^ 0x46524F5354
         chunkSystem = SnowChunkSystem(seed: seed ^ 0x534E4F574348554E)
+        fieldSeed = UInt32(truncatingIfNeeded: seed ^ (seed >> 32))
     }
 
     public func warmStart() {
-        let count = Int(min(800, width * height / 4200) * configuration.quality)
+        let count = Int(min(500, width * height / 7000) * configuration.quality)
         for _ in 0..<count { spawn(scattered: true) }
     }
 
@@ -205,7 +243,28 @@ public final class SnowWorld {
                 let pending = Point(previous.pendingShift.x + shift.x, previous.pendingShift.y + shift.y)
                 surface.pendingShift = hypot(shift.x, shift.y) > 260 ? Point() : pending
             }
+            if old[geometry.id] == nil, geometry.id != 0, let saved = retired.removeValue(forKey: geometry.id) {
+                // The window is back (Space switch, unminimised): its drift comes back with it.
+                let n = surface.depths.count, m = saved.depths.count
+                for i in 0..<n where m > 0 {
+                    let index = min(m - 1, Int(Double(i) / Double(max(1, n - 1)) * Double(m - 1)))
+                    surface.depths[i] = geometry.exposed[i] ? saved.depths[index] : 0
+                    surface.packed[i] = saved.packed[index]
+                }
+                surface.age = saved.age
+            }
             return surface
+        }
+        let current = Set(geometries.map(\.id))
+        for (id, previous) in old where id != 0 && !current.contains(id) && previous.depths.contains(where: { $0 > 0.5 }) {
+            retired[id] = RetiredDrift(depths: previous.depths, packed: previous.packed, age: previous.age, retiredAt: elapsed)
+        }
+        if !retired.isEmpty {
+            retired = retired.filter { elapsed - $0.value.retiredAt < Self.retiredLifetime }
+            if retired.count > Self.retiredLimit {
+                let keep = retired.sorted { $0.value.retiredAt > $1.value.retiredAt }.prefix(Self.retiredLimit)
+                retired = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+            }
         }
         for i in balls.indices {
             guard let id = balls[i].surfaceID, let previous = old[id] else { continue }
@@ -234,13 +293,15 @@ public final class SnowWorld {
                 } else { snowmen[i].pieces[k].surfaceID = nil }
             }
         }
+        updateExposure()
     }
 
     public func seedSnow(depth: Double = 10) {
         for s in surfaces.indices {
             for i in surfaces[s].depths.indices {
                 let wave = 0.72 + 0.18 * sin(Double(i) * 0.14) + 0.1 * cos(Double(i) * 0.37)
-                surfaces[s].depths[i] = surfaces[s].geometry.exposed[i] ? min(configuration.maxDepth, depth * wave) : 0
+                let headroom = topInset > 0 ? max(0, surfaces[s].geometry.y - topInset - 2) : .infinity
+                surfaces[s].depths[i] = surfaces[s].geometry.exposed[i] ? min(configuration.maxDepth, headroom, depth * wave) : 0
             }
         }
     }
@@ -253,6 +314,7 @@ public final class SnowWorld {
         }
         balls.removeAll(); draggingID = nil; carving = false
         snowmen.removeAll(); heldSnowmanID = nil; pendingLife.removeAll()
+        retired.removeAll(); pendingDeposits.removeAll()
         chunkSystem.clear()
         particles.removeAll(where: \.debris)
         icicles.removeAll(); fallingIcicles.removeAll(); shards.removeAll(); drops.removeAll(); splats.removeAll()
@@ -262,16 +324,19 @@ public final class SnowWorld {
         guard delta.isFinite, delta > 0 else { return }
         let dt = min(delta, 1.0 / 25)
         elapsed += dt; step += 1
+        updateField(dt: dt)
         let area = min(3.5, max(0.22, width * height / 1_250_000))
         birthBudget += configuration.snowfall.birthRate * area * configuration.quality * dt
         let births = Int(birthBudget)
         birthBudget -= Double(births)
-        let limit = Int(2400 * configuration.quality)
+        let limit = Int(1200 * configuration.quality)
         for _ in 0..<min(births, max(0, limit - particles.count)) { spawn(scattered: false) }
 
-        var survivors: [SnowParticle] = []
-        survivors.reserveCapacity(particles.count)
-        for var particle in particles {
+        // In-place compaction: no per-frame allocation.
+        let windX = effectiveWind.x * 160
+        var kept = 0
+        for index in particles.indices {
+            var particle = particles[index]
             let before = particle.position
             if particle.debris {
                 particle.velocity.y += 220 * dt
@@ -281,18 +346,31 @@ public final class SnowWorld {
                 particle.position.y += particle.velocity.y * dt
             } else {
                 let sway = sin(elapsed * 0.8 + particle.phase) * (9 + particle.radius * 4)
-                particle.position.x += (particle.velocity.x + configuration.wind.x * 160 + sway) * dt
+                particle.position.x += (particle.velocity.x + windX + sway) * dt
                 particle.position.y += max(10, particle.velocity.y * configuration.snowfall.speed + configuration.wind.y * 45) * dt
                 if particle.position.x < -12 { particle.position.x = width + 10 }
                 if particle.position.x > width + 12 { particle.position.x = -10 }
                 if configuration.accumulation, deposit(from: before, particle: particle) { continue }
             }
-            if particle.position.y < height + 20, particle.lifetime > 0 { survivors.append(particle) }
+            if particle.position.y < height + 20, particle.lifetime > 0 { particles[kept] = particle; kept += 1 }
         }
-        particles = survivors
+        if kept < particles.count { particles.removeLast(particles.count - kept) }
         updateSurfaceMotion(dt: dt)
-        if step % 4 == 0 { settlePiles() }
-        updateThaw(dt: dt)
+        // Slow surface processes run on a fixed real-time cadence, independent of the frame rate, and in
+        // batches so drifts change (and their cached meshes rebuild) a few times a second, not every frame.
+        let busy = elapsed - lastDisturbance < 3
+        settleTimer += dt
+        if busy, settleTimer >= 1.0 / 15 { settleTimer = 0; settlePiles(flowScale: 1) }
+        accumulationTimer += dt
+        if accumulationTimer >= 0.25 {
+            let span = accumulationTimer
+            accumulationTimer = 0
+            if !busy { settleTimer = 0; settlePiles(flowScale: min(3.75, span * 15)) }
+            applyPendingDeposits()
+            if abs(shelterSlant - max(-3, min(3, effectiveWind.x * 160 / max(20, 60 * fieldFallRate)))) > 0.15 { updateExposure() }
+            if configuration.accumulation { accumulate(dt: span) }
+            updateThaw(dt: span)
+        }
         updateBalls(dt: dt)
         let impacts = chunkSystem.update(delta: dt, surfaces: surfaces, width: width, height: height, wind: configuration.wind)
         for impact in impacts {
@@ -334,10 +412,12 @@ public final class SnowWorld {
             }
             chunkSystem.detach(removedSamples, surfaceID: geometry.id, cursor: p, velocity: velocity, tool: tool)
         }
+        if scraped > 0 { markDisturbed() }
         for point in dust { burst(at: point) }
         // One scrape event per brush stroke step: summed removed depth, 0 … 40 for the sound engine.
         if scraped > 1.5 { emit(.scraped(at: p, amount: min(40, scraped))) }
         if tool == .mitten {
+            pointerPush = 1
             for i in particles.indices where !particles[i].debris && particles[i].position.distance(to: p) < 42 {
                 let direction = particles[i].position.x >= p.x ? 1.0 : -1.0
                 particles[i].position.x += direction * 4
@@ -345,14 +425,18 @@ public final class SnowWorld {
         }
     }
 
-    /// Whether the overlay should take the mouse at `p`. Icicles are clickable with every tool;
-    /// drifts and balls only with the snowball and finger tools.
-    public func hitTest(_ p: Point, tool: SnowTool = .snowball) -> Bool {
+    /// Whether the overlay should take the mouse at `p`. Drifts, balls, icicles and the living snowman take
+    /// clicks with the snowball and finger tools; with the mitten and shovel only while `alternate` (⌥) is held,
+    /// so icicles over tabs, title bars and the Dock never swallow ordinary clicks. Never inside `topInset`.
+    public func hitTest(_ p: Point, tool: SnowTool = .snowball, alternate: Bool = false) -> Bool {
         if draggingID != nil || carving || heldSnowmanID != nil { return true }
-        if icicleIndex(at: p) != nil { return true }
-        // The living snowman can be picked up with any tool.
-        if !snowmen.isEmpty, snowmanIndex(at: p) != nil { return true }
-        guard tool == .snowball || tool == .finger else { return false }
+        guard p.y >= topInset else { return false }
+        let grabbing = tool == .snowball || tool == .finger
+        if grabbing || alternate {
+            if icicleIndex(at: p) != nil { return true }
+            if !snowmen.isEmpty, snowmanIndex(at: p) != nil { return true }
+        }
+        guard grabbing else { return false }
         if tool == .snowball, balls.contains(where: { $0.position.distance(to: p) < $0.radius + 5 }) { return true }
         return surfaces.contains { surface in
             guard let i = surface.geometry.bin(at: p.x), surface.geometry.exposed[i], surface.depths[i] > 1 else { return false }
@@ -392,6 +476,7 @@ public final class SnowWorld {
                                   p.y + dragOffset.y)
         balls[b].surfaceID = nil; balls[b].supportingBall = nil
         if distance > 0.5 && !dragLifted {
+            markDisturbed()
             for s in surfaces.indices {
                 guard abs(p.y - surfaces[s].geometry.y) < 34,
                       let i = surfaces[s].geometry.bin(at: p.x), surfaces[s].geometry.exposed[i] else { continue }
@@ -452,16 +537,28 @@ public final class SnowWorld {
             guard let i = surfaces[s].geometry.bin(at: particle.position.x), surfaces[s].geometry.exposed[i] else { continue }
             let top = surfaces[s].geometry.y - surfaces[s].depths[i]
             guard before.y <= top, particle.position.y >= top else { continue }
-            for j in max(0, i - 2)...min(surfaces[s].depths.count - 1, i + 2) where surfaces[s].geometry.exposed[j] {
-                let weight = exp(-Double((j - i) * (j - i)) / 2)
-                surfaces[s].depths[j] = min(capacity(id: surfaces[s].geometry.id, bin: j), surfaces[s].depths[j] + particle.radius * 0.19 * weight)
-            }
+            // Applied in the next batch: a single flake is a fraction of a point, a quarter second later.
+            if pendingDeposits.count < 4096 { pendingDeposits.append((surfaces[s].geometry.id, i, particle.radius * 0.19)) }
             return true
         }
         return false
     }
 
-    private func settlePiles() {
+    func applyPendingDeposits() {
+        guard !pendingDeposits.isEmpty else { return }
+        for deposit in pendingDeposits {
+            guard let s = surfaceIndex(deposit.id) else { continue }
+            let i = deposit.bin
+            guard i < surfaces[s].depths.count else { continue }
+            for j in max(0, i - 2)...min(surfaces[s].depths.count - 1, i + 2) where surfaces[s].geometry.exposed[j] {
+                let weight = exp(-Double((j - i) * (j - i)) / 2)
+                surfaces[s].depths[j] = min(capacity(id: deposit.id, bin: j), surfaces[s].depths[j] + deposit.amount * weight)
+            }
+        }
+        pendingDeposits.removeAll(keepingCapacity: true)
+    }
+
+    private func settlePiles(flowScale: Double) {
         for s in surfaces.indices {
             guard surfaces[s].depths.count > 2 else { continue }
             let old = surfaces[s].depths
@@ -469,9 +566,11 @@ public final class SnowWorld {
             for i in 1..<(old.count - 1) where surfaces[s].geometry.exposed[i] {
                 // Pressed snow (finger grooves and their walls) holds its shape.
                 let firm = surfaces[s].packed[i]
-                let flow = 0.04 * (1 - firm)
+                let flow = 0.04 * flowScale * (1 - firm)
                 let limit = capacity(id: id, bin: i) + 5 * firm
-                surfaces[s].depths[i] = min(limit, old[i] * (1 - 2 * flow) + (old[i - 1] + old[i + 1]) * flow)
+                let next = min(limit, old[i] * (1 - 2 * flow) + (old[i - 1] + old[i + 1]) * flow)
+                // Changes below a hair are dropped so settled drifts stop changing (and stop remeshing).
+                if abs(next - old[i]) > 0.002 { surfaces[s].depths[i] = next }
             }
         }
     }
@@ -485,6 +584,7 @@ public final class SnowWorld {
         let weights = indices.map { index in exp(-pow(Double(index - center) / Double(radius), 2) * 2) }
         let sum = weights.reduce(0, +)
         guard sum > 0 else { return }
+        markDisturbed()
         for (index, weight) in zip(indices, weights) {
             let addedDepth = impact.area * weight / sum / SurfaceGeometry.spacing
             surfaces[s].depths[index] = min(capacity(id: impact.surfaceID, bin: index), surfaces[s].depths[index] + addedDepth)
@@ -502,7 +602,10 @@ public final class SnowWorld {
     func capacity(id: UInt32, bin: Int) -> Double {
         let phase = Double(id % 97) * 0.065
         let variation = 0.78 + 0.12 * sin(Double(bin) * 0.16 + phase) + 0.08 * cos(Double(bin) * 0.43 + phase * 0.6)
-        return configuration.maxDepth * variation
+        let full = configuration.maxDepth * variation
+        // A maximised window's drift must not grow into the menu bar.
+        if topInset > 0, let s = surfaceIndex(id) { return max(0, min(full, surfaces[s].geometry.y - topInset - 2)) }
+        return full
     }
 
     private func updateBalls(dt: Double) {

@@ -13,8 +13,10 @@ final class Hotkeys {
     private static let signature: OSType = 0x5347_5242   // 'SGRB'
 
     /// ⌃⌥⌘S — снимок, ⌃⌥⌘G — гифка.
-    func register() {
-        guard handler == nil else { return }
+    /// Returns the shortcuts that could not be registered (already taken by another app).
+    @discardableResult
+    func register() -> [String] {
+        guard handler == nil else { return [] }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let context = Unmanaged.passUnretained(self).toOpaque()
         let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, userData -> OSStatus in
@@ -30,15 +32,19 @@ final class Hotkeys {
             MainActor.assumeIsolated { hotkeys.onAction?(action) }
             return noErr
         }, 1, &spec, context, &handler)
-        guard status == noErr else { return }
+        guard status == noErr else { return ["⌃⌥⌘S", "⌃⌥⌘G"] }
+        var failed: [String] = []
         let modifiers = UInt32(controlKey | optionKey | cmdKey)
         for (code, action) in [(kVK_ANSI_S, Action.photo), (kVK_ANSI_G, Action.gif)] {
             var ref: EventHotKeyRef?
             let hotKeyID = EventHotKeyID(signature: Self.signature, id: action.rawValue)
             if RegisterEventHotKey(UInt32(code), modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref) == noErr, let ref {
                 refs.append(ref)
+            } else {
+                failed.append(action == .photo ? "⌃⌥⌘S" : "⌃⌥⌘G")
             }
         }
+        return failed
     }
 
     func unregister() {

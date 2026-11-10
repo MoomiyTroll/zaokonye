@@ -17,6 +17,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastAllScreens = true
     private var tickCount: UInt64 = 0
     private var fastTrackingUntil: CFTimeInterval = 0
+    private var fastTimer: Timer?
+    private var mouseMonitor: Any?
+    private var lastWindowChange: CFTimeInterval = 0
     private let contextWatcher = ContextWatcher()
     private let hotkeys = Hotkeys()
     private var capture: ScreenCapture?
@@ -26,6 +29,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var tintTimer: Timer?
     private var tintGeneration = 0
     private var lastTintKey = ""
+    /// Sound engine failed to start; retry only when the user toggles «Звуки» again (no retry storm).
+    private var soundStartFailed = false
+    private var lastSoundsPref = false
+    /// Fast user switching: another user's session is in front, keep everything hidden.
+    private var sessionActive = true
+    /// Displays and their frames the overlays were built for.
+    private var screenFingerprint = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -38,20 +48,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, self.store.autoPausedReason != reason else { return }
             self.store.autoPausedReason = reason
         }
+        contextWatcher.onFullscreenDisplaysChange = { [weak self] _ in self?.applySettings() }
         setupCapture()
         rebuildOverlays()
-        subscription = store.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.applySettings() }
-        }
-        // Adaptive tracking: a cheap 60 Hz tick decides whether to read WindowServer.
-        // While a mouse button is held (window drag) or right after a change, windows are
-        // read every tick, so drifts follow a dragged window without visible lag.
-        // When the desktop is calm the rate falls back to 4 Hz.
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.trackerTick() }
-        }
-        trackerTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
+        // objectWillChange fires for every published change; coalesce bursts into one apply per runloop turn.
+        subscription = store.objectWillChange
+            .debounce(for: .milliseconds(0), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.applySettings() }
+        startTracking()
         observeEnvironment()
         startEventTimer()
         let tint = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
@@ -131,26 +135,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController?.view.window?.makeKey()
     }
 
+    private static func fingerprint(allScreens: Bool) -> String {
+        let screens = allScreens ? NSScreen.screens : Array(NSScreen.screens.prefix(1))
+        return screens.map { screen in
+            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue ?? -1
+            return "\(id):\(screen.frame.integral):\(screen.backingScaleFactor)"
+        }.joined(separator: "|")
+    }
+
+    /// Rebuilds overlays only if the set of displays or their geometry changed; drifts survive otherwise.
+    private func rebuildOverlaysIfNeeded() {
+        if Self.fingerprint(allScreens: store.preferences.allScreens) != screenFingerprint || overlays.isEmpty {
+            rebuildOverlays()
+        } else {
+            applySettings()
+        }
+    }
+
     private func rebuildOverlays() {
+        screenFingerprint = Self.fingerprint(allScreens: store.preferences.allScreens)
         overlays.forEach { $0.close() }; overlays = []
         guard let context else { return }
         let snapshot = WindowTracker.snapshot()
         let screens = store.preferences.allScreens ? NSScreen.screens : Array(NSScreen.screens.prefix(1))
         overlays = screens.map { DesktopOverlay(screen: $0, context: context, settings: store, snapshot: snapshot) }
         lastAllScreens = store.preferences.allScreens
-        overlays.forEach { $0.applySettings(sleeping: hidden) }
+        overlays.forEach { $0.applySettings(sleeping: hidden(for: $0)) }
         globe?.ensureOnScreen()
         refreshTint(force: true)
     }
 
     /// Автопауза (звонок, полный экран, мало заряда) убирает снег целиком, как сон Mac.
-    private var hidden: Bool { sleeping || store.autoPausedReason != nil }
+    private var hidden: Bool { sleeping || !sessionActive || store.autoPausedReason != nil }
+
+    /// A display covered by a fullscreen app loses its snow; other displays keep it.
+    private func hidden(for overlay: DesktopOverlay) -> Bool {
+        hidden || contextWatcher.fullscreenDisplays.contains(ContextWatcher.displayID(of: overlay.screen))
+    }
 
     private func applySettings() {
         store.updateEnergyState()
         contextWatcher.setActive(store.enabled && store.preferences.autoPause)
         if lastAllScreens != store.preferences.allScreens { rebuildOverlays() }
-        overlays.forEach { $0.applySettings(sleeping: hidden) }
+        overlays.forEach { $0.applySettings(sleeping: hidden(for: $0)) }
         statusItem?.button?.appearsDisabled = !store.enabled || store.isEffectivelyPaused
         applySound()
         applyGlobe()
@@ -176,15 +203,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.onAction = { [weak self] action in
             self?.capture?.start(action == .photo ? .photo : .gif)
         }
-        hotkeys.register()
+        store.hotkeyConflicts = hotkeys.register()
     }
 
     // MARK: Sounds
 
+    /// The 30 Hz event drain runs only while sounds are on and snow is shown; otherwise the world's event
+    /// queue simply stays capped (SnowWorld keeps at most 64). Re-checked by the calm tracker tick.
     private func startEventTimer() {
+        let wanted = store.preferences.sounds && store.enabled && !hidden
+        if !wanted {
+            if let eventTimer {
+                eventTimer.invalidate(); self.eventTimer = nil
+                overlays.forEach { _ = $0.world.drainEvents() }
+            }
+            return
+        }
+        guard eventTimer == nil else { return }
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.drainEvents() }
         }
+        timer.tolerance = 0.005
         eventTimer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
@@ -217,17 +256,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applySound() {
-        if store.preferences.sounds {
-            if sound == nil { sound = SoundEngine() }
-            if sound?.running == false {
-                do { try sound?.start() } catch { store.errorMessage = "Звук: \(error.localizedDescription)" }
+        let wanted = store.preferences.sounds
+        if wanted != lastSoundsPref { soundStartFailed = false; lastSoundsPref = wanted }
+        // A running output keeps coreaudiod from letting the Mac idle-sleep: run the engine only while
+        // snow is actually visible and moving.
+        let audible = wanted && store.enabled && !hidden && !store.paused
+        guard audible else { sound?.stop(); return }
+        if sound == nil { sound = SoundEngine() }
+        if sound?.running == false, !soundStartFailed {
+            do { try sound?.start() } catch {
+                soundStartFailed = true
+                let message = "Звук: \(error.localizedDescription)"
+                if store.errorMessage != message { store.errorMessage = message }
             }
-            let wind = store.preferences.wind
-            sound?.setWind(strength: hypot(wind.x, wind.y), blizzard: store.preferences.snowfall == .blizzard,
-                           audible: store.enabled && !hidden && !store.paused)
-        } else {
-            sound?.stop()
         }
+        let wind = store.configuration.wind
+        sound?.setWind(strength: hypot(wind.x, wind.y), blizzard: store.configuration.snowfall == .blizzard, audible: true)
     }
 
     // MARK: Snow globe
@@ -276,12 +320,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func trackerTick() {
+    // MARK: Window tracking
+    //
+    // Calm desktop: one WindowServer read every 0.4 s (timer with tolerance, so the system can coalesce it).
+    // A global mouse monitor (mouse events need no Accessibility permission) switches to fast mode on
+    // mouse-down/drag in any app; fast mode reads at 60 Hz only while windows are actually moving and probes
+    // at 10 Hz otherwise (drawing or selecting in another app doesn't poll WindowServer 60×/s).
+    // Window animations without a button (tiling, minimise) are caught by the calm read and also go fast.
+
+    private func startTracking() {
+        let calm = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.calmTick() }
+        }
+        calm.tolerance = 0.15
+        trackerTimer = calm
+        RunLoop.main.add(calm, forMode: .common)
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged]) { [weak self] _ in
+            MainActor.assumeIsolated { self?.beginFastTracking(for: 0.5) }
+        }
+    }
+
+    private func calmTick() {
+        startEventTimer()
+        guard store.enabled, !hidden else { stopFastTracking(); return }
+        if fastTimer == nil { refreshWindows() }
+    }
+
+    private func beginFastTracking(for seconds: Double) {
         guard store.enabled, !hidden else { return }
-        tickCount &+= 1
+        fastTrackingUntil = max(fastTrackingUntil, CACurrentMediaTime() + seconds)
+        guard fastTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.fastTick() }
+        }
+        fastTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        refreshWindows()
+    }
+
+    private func stopFastTracking() {
+        fastTimer?.invalidate(); fastTimer = nil
+    }
+
+    private func fastTick() {
         let now = CACurrentMediaTime()
-        let interacting = NSEvent.pressedMouseButtons != 0 || now < fastTrackingUntil
-        guard interacting || tickCount % 15 == 0 else { return }
+        guard store.enabled, !hidden else { stopFastTracking(); return }
+        let held = NSEvent.pressedMouseButtons & 1 != 0
+        if held { fastTrackingUntil = max(fastTrackingUntil, now + 0.3) }
+        guard now < fastTrackingUntil else { stopFastTracking(); return }
+        tickCount &+= 1
+        // Every tick while something moved in the last 0.25 s, otherwise a 10 Hz probe.
+        guard now - lastWindowChange < 0.25 || tickCount % 6 == 0 else { return }
         refreshWindows(now: now)
     }
 
@@ -290,14 +379,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let snapshot = WindowTracker.snapshot()
         var changed = false
         for overlay in overlays where overlay.update(snapshot: snapshot) { changed = true }
-        // Window animations (tiling, minimise, Mission Control) run without a held button.
-        if changed { fastTrackingUntil = now + 0.6 }
+        if changed {
+            lastWindowChange = now
+            // Window animations (tiling, minimise, Mission Control) run without a held button.
+            if fastTimer == nil { beginFastTracking(for: 0.6) } else { fastTrackingUntil = max(fastTrackingUntil, now + 0.6) }
+        }
     }
 
     private func observeEnvironment() {
         let notifications = NotificationCenter.default
         observers.append(notifications.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.rebuildOverlays() }
+            MainActor.assumeIsolated { self?.rebuildOverlaysIfNeeded() }
         })
         for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
             observers.append(notifications.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -313,16 +405,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshTint(force: true) }
         })
-        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
             observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.sleeping = true; self?.applySettings() }
             })
         }
-        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
             observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.sleeping = false; self?.rebuildOverlays() }
+                // Keep drifts and snowmen: rebuild only if the displays really changed while asleep.
+                MainActor.assumeIsolated { self?.sleeping = false; self?.rebuildOverlaysIfNeeded() }
             })
         }
+        observers.append(workspace.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sessionActive = false; self?.applySettings() }
+        })
+        observers.append(workspace.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sessionActive = true; self?.rebuildOverlaysIfNeeded() }
+        })
     }
 }
 
@@ -347,12 +446,6 @@ struct SugrobMain {
         withExtendedLifetime(delegate) {}
     }
 
-    /// Average CPU time to build one frame's vertices, ms.
-    @MainActor private static func meshMilliseconds(_ world: SnowWorld) -> Double {
-        let start = CFAbsoluteTimeGetCurrent()
-        for _ in 0..<20 { _ = SnowMesh.vertices(world: world, opacity: 1) }
-        return (CFAbsoluteTimeGetCurrent() - start) / 20 * 1000
-    }
 
     /// `--feature-demo`: icicles (one breaking, one shattered), a snowman eyeing the cursor, a thawing
     /// active window with drops, a thrown splat, a finger groove and frost with a cursor-melted hole.
@@ -510,6 +603,13 @@ struct SugrobMain {
                 WindowFrame(id: 2, rect: Rect(x: 865, y: 450, width: 420, height: 300)),
                 WindowFrame(id: 3, rect: Rect(x: 440, y: 815, width: 560, height: 74))
             ], width: 1440, height: 900))
+            // `--snowfall light|steady|blizzard`, `--wind x,y`: the snowfall for previews.
+            if let index = arguments.firstIndex(of: "--snowfall"), arguments.indices.contains(index + 1),
+               let snowfall = Snowfall(rawValue: arguments[index + 1]) { world.configuration.snowfall = snowfall }
+            if let index = arguments.firstIndex(of: "--wind"), arguments.indices.contains(index + 1) {
+                let parts = arguments[index + 1].split(separator: ",").compactMap { Double($0) }
+                if parts.count == 2 { world.configuration.wind = Point(parts[0], parts[1]) }
+            }
             world.warmStart(); world.seedSnow(depth: 15)
             let start = CFAbsoluteTimeGetCurrent()
             for _ in 0..<1200 { world.update(delta: 1.0 / 60) }
@@ -546,10 +646,11 @@ struct SugrobMain {
                 "trackedWindows": snapshot.windowCount, "simulationFrames": 1200,
                 "simulationSeconds": duration, "particles": world.particles.count,
                 "surfaces": world.surfaces.count, "chunks": world.chunks.count, "vertexStride": MemoryLayout<GPUVertex>.stride,
+                "flakesInAir": world.flakesInAir,
                 "icicles": world.icicles.count, "fallingIcicles": world.fallingIcicles.count, "shards": world.shards.count,
                 "drops": world.drops.count, "splats": world.splats.count, "frostSegments": world.frostSegments.count,
-                "vertices": SnowMesh.vertices(world: world, opacity: 1).count,
-                "meshMilliseconds": meshMilliseconds(world), "snowmen": world.snowmen.count]
+                "snowmen": world.snowmen.count]
+            report.merge(Benchmark.frameStats(world: world, context: context)) { _, new in new }
             report.merge(snowmanReport) { _, new in new }
             if arguments.contains("--feature-demo") {
                 report["icicleRoots"] = world.icicles.compactMap { icicle -> [Double]? in

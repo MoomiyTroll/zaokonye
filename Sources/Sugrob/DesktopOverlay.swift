@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.ps
 import MetalKit
 import SnowCore
 
@@ -71,12 +72,21 @@ final class DesktopOverlay {
     private var lastPointerTime: CFTimeInterval = 0
     private var geometry: [SurfaceGeometry] = []
     private var lastIdleCheck: CFTimeInterval = 0
+    private var lastGeometryChange: CFTimeInterval = 0
+    private var buttonReleasedSince: CFTimeInterval?
+    private var occluded = false
+    private var visible = false
+    private var occlusionObserver: NSObjectProtocol?
+    private var onBattery = false
+    private var lastPowerCheck: CFTimeInterval = 0
 
     init(screen: NSScreen, context: MetalContext, settings: SettingsStore, snapshot: DesktopSnapshot) {
         self.screen = screen; self.settings = settings
         world = SnowWorld(width: screen.frame.width, height: screen.frame.height,
                           seed: UInt64(screen.frame.width + abs(screen.frame.minX) + 1) * 7919)
         world.configuration = settings.configuration
+        world.topInset = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+        world.icicleFreeSurfaceIDs = snapshot.dockWindowIDs
         geometry = WindowTracker.surfaces(for: screen, snapshot: snapshot)
         world.setSurfaces(geometry); world.warmStart()
         let window = OverlayPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -86,7 +96,8 @@ final class DesktopOverlay {
         window.isOpaque = false; window.backgroundColor = .clear
         window.hasShadow = false; window.ignoresMouseEvents = true
         window.hidesOnDeactivate = false; window.isFloatingPanel = true
-        window.level = .statusBar
+        // Just under the menu bar (24): snow never covers the menus or takes their clicks.
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) - 1)
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary, .canJoinAllApplications]
         window.isReleasedWhenClosed = false; window.tabbingMode = .disallowed
         window.isExcludedFromWindowsMenu = true
@@ -98,16 +109,45 @@ final class DesktopOverlay {
         window.contentView = view
         window.setFrame(screen.frame, display: true)
         renderer.beforeFrame = { [weak self] in self?.prepareFrame() }
+        renderer.adaptivePacing = true
+        renderer.interacting = { [weak self] in self?.isInteracting ?? false }
+        // Screens asleep, screen saver, another fullscreen space: nothing visible, nothing drawn.
+        occlusionObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
+                                                                   object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.occlusionChanged() }
+        }
         applySettings(sleeping: false)
+    }
+
+    private func occlusionChanged() {
+        let hiddenNow = !window.occlusionState.contains(.visible)
+        guard hiddenNow != occluded else { return }
+        occluded = hiddenNow
+        updatePaused()
+    }
+
+    private func updatePaused() {
+        let paused = !visible || settings.paused || occluded
+        if view.isPaused != paused {
+            view.isPaused = paused
+            renderer.resetClock()
+        }
+    }
+
+    /// Display-rate frames while the user is dragging windows, holding the mouse on snow, etc.
+    private var isInteracting: Bool {
+        let now = CACurrentMediaTime()
+        return now - lastGeometryChange < 0.6 || (NSEvent.pressedMouseButtons & 1 != 0 && !window.ignoresMouseEvents)
     }
 
     func applySettings(sleeping: Bool) {
         world.configuration = settings.configuration
         renderer.opacity = settings.preferences.opacity
-        view.preferredFramesPerSecond = settings.economyActive ? 30 : 60
+        refreshPacing(now: CACurrentMediaTime())
         renderer.resetClock()
         let visible = settings.enabled && !sleeping
-        view.isPaused = !visible || settings.paused
+        self.visible = visible
+        updatePaused()
         if visible {
             window.orderFrontRegardless()
             if view.isPaused { view.draw() }
@@ -127,20 +167,44 @@ final class DesktopOverlay {
     @discardableResult
     func update(snapshot: DesktopSnapshot) -> Bool {
         world.activeSurfaceID = snapshot.activeWindowID
+        if world.icicleFreeSurfaceIDs != snapshot.dockWindowIDs { world.icicleFreeSurfaceIDs = snapshot.dockWindowIDs }
         let next = WindowTracker.surfaces(for: screen, snapshot: snapshot)
         guard next != geometry else { return false }
         geometry = next; world.setSurfaces(next)
+        lastGeometryChange = CACurrentMediaTime()
         if view.isPaused, settings.enabled { view.draw() }
         return true
     }
 
     func clear() { world.clear(); if view.isPaused { view.draw() } }
     func seed() { world.seedSnow(); if view.isPaused { view.draw() } }
-    func close() { view.isPaused = true; renderer.beforeFrame = nil; window.orderOut(nil); window.close() }
+    func close() {
+        view.isPaused = true; renderer.beforeFrame = nil; window.orderOut(nil); window.close()
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+        occlusionObserver = nil
+    }
+
+    /// Calm snowfall at 30 fps (20 in energy saving), the display rate (60 on battery) while something moves.
+    private func refreshPacing(now: CFTimeInterval) {
+        if now - lastPowerCheck > 30 || lastPowerCheck == 0 {
+            lastPowerCheck = now
+            onBattery = Self.runningOnBattery()
+        }
+        renderer.calmFramesPerSecond = settings.economyActive ? 20 : 30
+        let display = max(60, min(120, screen.maximumFramesPerSecond))
+        renderer.fastFramesPerSecond = onBattery || settings.economyActive ? 60 : display
+    }
+
+    private static func runningOnBattery() -> Bool {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let type = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else { return false }
+        return (type as String) == kIOPMBatteryPowerKey
+    }
 
     private func prepareFrame() {
         guard !settings.paused else { return }
         let pointer = NSEvent.mouseLocation
+        let pressed = NSEvent.pressedMouseButtons & 1 != 0
         let local = Point(pointer.x - screen.frame.minX, screen.frame.maxY - pointer.y)
         let movement = local.distance(to: lastPointer)
         let now = CACurrentMediaTime()
@@ -156,10 +220,19 @@ final class DesktopOverlay {
         if now - lastIdleCheck > 0.25 {
             lastIdleCheck = now
             world.setInputIdle(seconds: Self.secondsSinceInput(), sinceKeyOrClick: Self.secondsSinceKeyOrClick())
+            refreshPacing(now: now)
         }
-        // Capture the mouse only where it would touch snow: icicles with any tool, drifts and balls with
-        // the snowball and finger tools. Everywhere else clicks pass through to the windows below.
-        let capture = world.hitTest(local, tool: settings.preferences.tool)
+        // A mouse-up lost to Mission Control or a gesture would leave the overlay holding the mouse.
+        if world.draggingID != nil || world.carving || world.holdingSnowman, !pressed {
+            if let since = buttonReleasedSince {
+                if now - since > 0.3 { view.cancelInteraction(); buttonReleasedSince = nil }
+            } else { buttonReleasedSince = now }
+        } else { buttonReleasedSince = nil }
+        // Capture the mouse only where it would touch snow: drifts, balls, icicles and the snowman with the
+        // snowball and finger tools (icicles and the snowman also with ⌥ held). Everywhere else clicks pass
+        // through to the windows below.
+        let capture = world.hitTest(local, tool: settings.preferences.tool,
+                                    alternate: NSEvent.modifierFlags.contains(.option))
         if window.ignoresMouseEvents == capture { window.ignoresMouseEvents = !capture }
     }
 

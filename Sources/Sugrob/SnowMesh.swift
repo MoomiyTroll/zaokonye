@@ -61,26 +61,27 @@ enum SnowMesh {
     /// Contact shadow band drawn below the window edge.
     private static let shadowMargin = 5.0
 
-    static func vertices(world: SnowWorld, opacity: Double) -> [GPUVertex] {
-        var vertices: [GPUVertex] = []
-        let frostVisible = world.configuration.frost && world.frostLevel > 0.001
-        vertices.reserveCapacity(world.particles.count * 6 + 12000 + (frostVisible ? world.frostSegments.count * 6 + 6000 : 0))
-        let alpha = Float(opacity)
-        if frostVisible { frost(&vertices, world: world, opacity: alpha) }
-        let geometry = Dictionary(world.surfaces.map { ($0.geometry.id, $0.geometry) }, uniquingKeysWith: { a, _ in a })
+    /// Surface geometry by id without a per-frame dictionary (there are only a handful of surfaces).
+    private static func geometry(_ world: SnowWorld, _ id: UInt32) -> SurfaceGeometry? {
+        world.surfaces.first { $0.geometry.id == id }?.geometry
+    }
+
+    /// Behind the drifts: snowball splats on the glass and hanging icicles.
+    static func under(_ vertices: inout [GPUVertex], world: SnowWorld, opacity alpha: Float) {
         for splat in world.splats {
-            guard let g = geometry[splat.surfaceID] else { continue }
+            guard let g = geometry(world, splat.surfaceID) else { continue }
             splatDecal(&vertices, splat: splat, at: Point(g.x + splat.offset.x, g.y + splat.offset.y), opacity: alpha)
         }
         for icicle in world.icicles where icicle.length > 0.4 {
-            guard let g = geometry[icicle.surfaceID] else { continue }
+            guard let g = geometry(world, icicle.surfaceID) else { continue }
             let root = Point(g.x + icicle.fraction * g.width, g.y - 1.2)
             iceSpike(&vertices, root: root, axis: Point(0, 1), length: icicle.length + 1.2, width: icicle.width,
                      seed: icicle.seed, drip: icicle.drip, opacity: alpha)
         }
-        if world.configuration.accumulation {
-            for surface in world.surfaces { drift(&vertices, surface: surface, world: world, opacity: alpha) }
-        }
+    }
+
+    /// In front of the drifts, behind the airborne snow: drops, chunks, falling icicles, shards.
+    static func over(_ vertices: inout [GPUVertex], world: SnowWorld, opacity alpha: Float) {
         for drop in world.drops { waterDrop(&vertices, drop: drop, opacity: alpha) }
         for chunk in world.chunks { chunkBody(&vertices, chunk: chunk, opacity: alpha * Float(chunk.opacity)) }
         for piece in world.fallingIcicles {
@@ -88,26 +89,10 @@ enum SnowMesh {
                      seed: piece.seed, drip: -1, opacity: alpha)
         }
         for shard in world.shards { iceShard(&vertices, shard: shard, opacity: alpha) }
-        for particle in world.particles {
-            let a = Float(particle.opacity) * alpha
-            if particle.debris {
-                disc(&vertices, at: particle.position, radius: particle.radius,
-                     color: SIMD4(1, 1, 1, a * 0.9), style: SnowStyle.flake, parameter: 0)
-                continue
-            }
-            // 0.8 … 3.2 pt radius maps to far … near.
-            let depth = Float(min(1, max(0, (particle.radius - 0.8) / 2.4)))
-            if particle.radius > 2.4 {
-                disc(&vertices, at: particle.position, radius: particle.radius * 1.3 * flakeHalo,
-                     color: SIMD4(1, 1, 1, a), style: SnowStyle.crystal, parameter: Float(particle.phase))
-            } else {
-                // Far flakes stay tight and dim, near ones open up into a soft bokeh disc. The quad is
-                // enlarged by `flakeHalo` to leave room for a faint cool rim that reads on light wallpapers.
-                let spread = 1 + Double(depth) * 0.9
-                disc(&vertices, at: particle.position, radius: particle.radius * spread * flakeHalo,
-                     color: SIMD4(1, 1, 1, a * (0.62 + 0.38 * depth)), style: SnowStyle.flake, parameter: depth)
-            }
-        }
+    }
+
+    /// Balls, static snowman faces and living snowmen.
+    static func front(_ vertices: inout [GPUVertex], world: SnowWorld, opacity alpha: Float) {
         for ball in world.balls {
             let r = ball.radius * ball.depthScale
             if ball.surfaceID != nil {
@@ -121,10 +106,53 @@ enum SnowMesh {
             disc(&vertices, at: ball.position, radius: r, color: SIMD4(1, 1, 1, alpha),
                  style: SnowStyle.snowball, parameter: Float(r))
         }
-        for head in world.snowmanHeads {
-            snowmanFace(&vertices, head: head, blink: world.blink(for: head), gaze: world.gaze(for: head), opacity: alpha)
+        if world.balls.count >= 3 {
+            for head in world.snowmanHeads {
+                snowmanFace(&vertices, head: head, blink: world.blink(for: head), gaze: world.gaze(for: head), opacity: alpha)
+            }
         }
         for snowman in world.snowmen { livingSnowman(&vertices, snowman, world: world, opacity: alpha) }
+    }
+
+    /// Simulated particles (flakes that land, debris) as instances.
+    static func particles(_ output: inout [GPUParticle], world: SnowWorld, opacity: Float) {
+        let upright = SIMD2<Float>(1, 0)
+        for particle in world.particles {
+            let a = Float(particle.opacity) * opacity
+            let position = point(particle.position.x, particle.position.y)
+            if particle.debris {
+                output.append(GPUParticle(position: position, axis: upright, radius: Float(particle.radius),
+                                          opacity: a * 0.9, style: SnowStyle.flake, param: 0))
+                continue
+            }
+            // 0.8 … 3.2 pt radius maps to far … near.
+            let depth = Float(min(1, max(0, (particle.radius - 0.8) / 2.4)))
+            if particle.radius > 2.4 {
+                output.append(GPUParticle(position: position, axis: upright, radius: Float(particle.radius * 1.3 * flakeHalo),
+                                          opacity: a, style: SnowStyle.crystal, param: Float(particle.phase)))
+            } else {
+                // Far flakes stay tight and dim, near ones open up into a soft bokeh disc. The quad is
+                // enlarged by `flakeHalo` to leave room for a faint cool rim that reads on light wallpapers.
+                let spread = 1 + Double(depth) * 0.9
+                output.append(GPUParticle(position: position, axis: upright, radius: Float(particle.radius * spread * flakeHalo),
+                                          opacity: a * (0.62 + 0.38 * depth), style: SnowStyle.flake, param: depth))
+            }
+        }
+    }
+
+    /// Plain window panes (diagnostic renders).
+    static func backdrop(_ rects: [Rect], light: Bool) -> [GPUVertex] {
+        let pane: SIMD4<Float> = light ? SIMD4(0.975, 0.975, 0.98, 1) : SIMD4(0.12, 0.135, 0.16, 1)
+        let bar: SIMD4<Float> = light ? SIMD4(0.92, 0.925, 0.935, 1) : SIMD4(0.165, 0.18, 0.21, 1)
+        var vertices: [GPUVertex] = []
+        for rect in rects {
+            for (r, color) in [(rect, pane), (Rect(x: rect.x, y: rect.y, width: rect.width, height: min(28, rect.height)), bar)] {
+                func v(_ x: Double, _ y: Double) -> GPUVertex {
+                    GPUVertex(position: SIMD2(Float(x), Float(y)), uv: .zero, color: color, style: SIMD2(SnowStyle.flat, 0))
+                }
+                vertices.append(contentsOf: [v(r.x, r.y), v(r.maxX, r.y), v(r.maxX, r.maxY), v(r.x, r.y), v(r.maxX, r.maxY), v(r.x, r.maxY)])
+            }
+        }
         return vertices
     }
 
@@ -146,15 +174,14 @@ enum SnowMesh {
                       uv: SIMD2(Float(u), Float(v)), color: color, style: SIMD2(SnowStyle.icicle, opacity))
         }
         let a = vertex(-across, -1), b = vertex(across, -1), c = vertex(across, extent), d = vertex(-across, extent)
-        output.append(contentsOf: [a, b, c, a, c, d])
+        output.append(a); output.append(b); output.append(c); output.append(a); output.append(c); output.append(d)
     }
 
     private static func iceShard(_ output: inout [GPUVertex], shard: IceShard, opacity: Float) {
         let r = shard.size * 2.4
         let c = cos(shard.angle), s = sin(shard.angle)
         let color = SIMD4<Float>(1, 1, 1, opacity * Float(shard.opacity))
-        let corners: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
-        for (x, y) in corners {
+        for (x, y) in quadCorners {
             let px = shard.position.x + (x * c - y * s) * r, py = shard.position.y + (x * s + y * c) * r
             output.append(GPUVertex(position: point(px, py), uv: SIMD2(Float(x), Float(y)), color: color,
                                     style: SIMD2(SnowStyle.shard, Float(shard.seed))))
@@ -175,7 +202,7 @@ enum SnowMesh {
                       uv: SIMD2(Float(u), Float(v)), color: color, style: SIMD2(SnowStyle.drop, 0))
         }
         let a = vertex(-1.5, -tail - 0.5), b = vertex(1.5, -tail - 0.5), c = vertex(1.5, 1.5), d = vertex(-1.5, 1.5)
-        output.append(contentsOf: [a, b, c, a, c, d])
+        output.append(a); output.append(b); output.append(c); output.append(a); output.append(c); output.append(d)
     }
 
     private static func splatDecal(_ output: inout [GPUVertex], splat: SnowSplat, at p: Point, opacity: Float) {
@@ -188,54 +215,54 @@ enum SnowMesh {
                       style: SIMD2(SnowStyle.splat, 0))
         }
         let a = vertex(-1.6, top), b = vertex(1.6, top), c = vertex(1.6, bottom), d = vertex(-1.6, bottom)
-        output.append(contentsOf: [a, b, c, a, c, d])
+        output.append(a); output.append(b); output.append(c); output.append(a); output.append(c); output.append(d)
     }
 
-    private static func frost(_ output: inout [GPUVertex], world: SnowWorld, opacity: Float) {
-        let level = world.frostLevel
-        let grown = level * 1.06
-        for segment in world.frostSegments where segment.birth < grown {
-            let visible = smooth(segment.birth, segment.birth + 0.06, grown)
+    /// Frost ferns and corner haze. Growth is revealed in the shader (`FrameUniforms`), so this mesh only
+    /// changes when the cursor melts the frost or growth passes `horizon` (strokes born later are left out).
+    static func frost(_ output: inout [GPUVertex], world: SnowWorld, opacity: Float, horizon: Double) {
+        for segment in world.frostSegments where segment.birth < horizon {
             let mid = Point((segment.a.x + segment.b.x) / 2, (segment.a.y + segment.b.y) / 2)
-            let a = Float(visible * (1 - world.frostClearance(at: mid)) * 0.34) * opacity
+            let a = Float((1 - world.frostClearance(at: mid)) * 0.34) * opacity
             guard a > 0.004 else { continue }
             let dx = segment.b.x - segment.a.x, dy = segment.b.y - segment.a.y
             let length = max(0.001, hypot(dx, dy))
             let half = segment.width / 2, pad = half + 0.9
             let nx = -dy / length * pad, ny = dx / length * pad
-            let color = SIMD4<Float>(Float(half), 0, 0, a)
+            let color = SIMD4<Float>(Float(half), Float(segment.birth), 0, a)
             func vertex(_ p: Point, _ t: Float, _ side: Double) -> GPUVertex {
                 GPUVertex(position: point(p.x + nx * side, p.y + ny * side), uv: SIMD2(t, Float(pad * side)),
                           color: color, style: SIMD2(SnowStyle.frost, 0))
             }
             let v0 = vertex(segment.a, 0, -1), v1 = vertex(segment.b, 1, -1)
             let v2 = vertex(segment.b, 1, 1), v3 = vertex(segment.a, 0, 1)
-            output.append(contentsOf: [v0, v1, v2, v0, v2, v3])
+            output.append(v0); output.append(v1); output.append(v2)
+            output.append(v0); output.append(v2); output.append(v3)
         }
         // Milky haze that thickens towards each corner and recedes around the cursor.
         let reachX = world.width * FrostPattern.reach, reachY = world.height * FrostPattern.reach
         let cell = 24.0
         let columns = Int(ceil(reachX / cell)), rows = Int(ceil(reachY / cell))
-        let strength = smooth(0, 0.5, level) * 0.13
         for corner in 0..<4 {
             let sx = corner % 2 == 0 ? 1.0 : -1.0, ox = sx > 0 ? 0.0 : world.width
             let sy = corner < 2 ? 1.0 : -1.0, oy = sy > 0 ? 0.0 : world.height
-            func haze(_ i: Int, _ j: Int) -> (SIMD2<Float>, Float) {
+            func haze(_ i: Int, _ j: Int) -> (SIMD2<Float>, Float, Float) {
                 let lx = min(reachX, Double(i) * cell), ly = min(reachY, Double(j) * cell)
                 let n = sqrt(pow(lx / reachX, 2) + pow(ly / reachY, 2))
                 let p = Point(ox + sx * lx, oy + sy * ly)
-                var a = strength * (1 - smooth(0.05, 1, n)) * (1 - smooth(grown - 0.18, grown, n))
-                if a > 0.001 { a *= 1 - world.frostClearance(at: p) }
-                return (point(p.x, p.y), Float(a) * opacity)
+                let clear = n < 1 ? 1 - world.frostClearance(at: p) : 0
+                return (point(p.x, p.y), Float(n), Float(clear) * opacity)
             }
             for j in 0..<rows {
                 for i in 0..<columns {
                     let c00 = haze(i, j), c10 = haze(i + 1, j), c11 = haze(i + 1, j + 1), c01 = haze(i, j + 1)
-                    guard max(c00.1, c10.1, c11.1, c01.1) > 0.002 else { continue }
-                    func vertex(_ c: (SIMD2<Float>, Float)) -> GPUVertex {
-                        GPUVertex(position: c.0, uv: .zero, color: SIMD4(1, 1, 1, c.1), style: SIMD2(SnowStyle.frostHaze, 0))
+                    guard min(c00.1, c10.1, c11.1, c01.1) < Float(min(1, horizon)),
+                          max(c00.2, c10.2, c11.2, c01.2) > 0.002 else { continue }
+                    func vertex(_ c: (SIMD2<Float>, Float, Float)) -> GPUVertex {
+                        GPUVertex(position: c.0, uv: SIMD2(c.1, 0), color: SIMD4(1, 1, 1, c.2), style: SIMD2(SnowStyle.frostHaze, 0))
                     }
-                    output.append(contentsOf: [vertex(c00), vertex(c10), vertex(c11), vertex(c00), vertex(c11), vertex(c01)])
+                    output.append(vertex(c00)); output.append(vertex(c10)); output.append(vertex(c11))
+                    output.append(vertex(c00)); output.append(vertex(c11)); output.append(vertex(c01))
                 }
             }
         }
@@ -248,7 +275,7 @@ enum SnowMesh {
 
     // MARK: Drifts
 
-    private static func drift(_ output: inout [GPUVertex], surface: SnowSurface, world: SnowWorld, opacity: Float) {
+    static func drift(_ output: inout [GPUVertex], surface: SnowSurface, world: SnowWorld, opacity: Float) {
         let s = surface.geometry
         let isGround = s.id == 0
         let rightEdge = s.x + s.width
@@ -312,7 +339,7 @@ enum SnowMesh {
                 let b = driftVertex(x1, top1, crest: c1, base: b1, shade: shade1, contact: contact, sparkle: k1, seed: seed, opacity: opacity)
                 let c = driftVertex(x1, bottom1, crest: c1, base: b1, shade: shade1, contact: contact, sparkle: k1, seed: seed, opacity: opacity)
                 let d = driftVertex(x0, bottom0, crest: c0, base: b0, shade: shade0, contact: contact, sparkle: k0, seed: seed, opacity: opacity)
-                output.append(contentsOf: [a, b, c, a, c, d])
+                output.append(a); output.append(b); output.append(c); output.append(a); output.append(c); output.append(d)
             }
         }
     }
@@ -349,7 +376,7 @@ enum SnowMesh {
             }
             let a = vertex(l, l.top - 1.6), b = vertex(r, r.top - 1.6)
             let c = vertex(r, r.bottom + 1.2), d = vertex(l, l.bottom + 1.2)
-            output.append(contentsOf: [a, b, c, a, c, d])
+            output.append(a); output.append(b); output.append(c); output.append(a); output.append(c); output.append(d)
         }
     }
 
@@ -405,7 +432,7 @@ enum SnowMesh {
             let b = GPUVertex(position: point(c1.x, c1.y - h), uv: SIMD2(Float(l1), -1), color: wine, style: SIMD2(SnowStyle.scarf, Float(length)))
             let c = GPUVertex(position: point(c1.x, c1.y + h), uv: SIMD2(Float(l1), 1), color: wine, style: SIMD2(SnowStyle.scarf, Float(length)))
             let d = GPUVertex(position: point(c0.x, c0.y + h), uv: SIMD2(Float(l0), 1), color: wine, style: SIMD2(SnowStyle.scarf, Float(length)))
-            output.append(contentsOf: [a, b, c, a, c, d])
+            output.append(a); output.append(b); output.append(c); output.append(a); output.append(c); output.append(d)
         }
         let tailWidth = max(3, r * 0.24), tailLength = r * 0.78
         let root = Point(p.x + r * 0.3, p.y + r * 0.74)
@@ -424,6 +451,9 @@ enum SnowMesh {
 
     private static func point(_ x: Double, _ y: Double) -> SIMD2<Float> { SIMD2(Float(x), Float(y)) }
 
+    /// Two triangles of a unit quad; static so building a quad allocates nothing.
+    private static let quadCorners: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
+
     private static func disc(_ output: inout [GPUVertex], at p: Point, radius r: Double, color: SIMD4<Float>,
                              style: Float, parameter: Float) {
         ellipse(&output, center: p, rx: r, ry: r, color: color, style: style, parameter: parameter)
@@ -431,8 +461,7 @@ enum SnowMesh {
 
     private static func ellipse(_ output: inout [GPUVertex], center p: Point, rx: Double, ry: Double, color: SIMD4<Float>,
                                 style: Float, parameter: Float = 0) {
-        let corners: [(Double, Double)] = [(-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)]
-        for (x, y) in corners {
+        for (x, y) in quadCorners {
             output.append(GPUVertex(position: point(p.x + x * rx, p.y + y * ry), uv: SIMD2(Float(x), Float(y)),
                                     color: color, style: SIMD2(style, parameter)))
         }

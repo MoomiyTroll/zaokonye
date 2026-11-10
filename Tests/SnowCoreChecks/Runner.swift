@@ -41,7 +41,7 @@ func expectNil<T>(_ value: T?, file: StaticString = #filePath, line: UInt = #lin
 @main
 enum SnowCoreChecks {
     static func main() {
-        let geometry = GeometryTests(), physics = SnowPhysicsTests(), winter = WinterTests(), snowman = SnowmanTests()
+        let geometry = GeometryTests(), physics = SnowPhysicsTests(), winter = WinterTests(), snowman = SnowmanTests(), field = FieldTests()
         let checks: [(String, () -> Void)] = [
             ("Desktop Dock backdrop with three window sizes", geometry.testDesktopDockBackdropDoesNotHideOrdinaryWindows),
             ("Visible Dock and fullscreen apps", geometry.testVisibleDockAndFullscreenApplicationRemainSurfaces),
@@ -85,7 +85,15 @@ enum SnowCoreChecks {
             ("Shaking the window knocks it off", snowman.testShakeKnocksSnowmanOff),
             ("Rides a moving window", snowman.testRidesMovingWindow),
             ("Autonomous life stays on surfaces", snowman.testAutonomousLifeStaysOnSurfaces),
-            ("Mitten and shovel emit scrape events", snowman.testBrushEmitsScrapeEvents)
+            ("Mitten and shovel emit scrape events", snowman.testBrushEmitsScrapeEvents),
+            ("GPU snow density by mode, area and quality", field.testFieldDensityScalesWithModeAndArea),
+            ("GPU flakes move continuously across clock wraps", field.testFlakesMoveContinuouslyAndWrapWithoutJumps),
+            ("Analytic accumulation: open, sheltered, covered", field.testAnalyticAccumulationRespectsCoverAndShelter),
+            ("Full drifts stop changing every frame", field.testDriftsStopChangingOnceFull),
+            ("Menu bar inset caps drifts and clicks", field.testMenuBarInsetCapsDriftsAndClicks),
+            ("Drift returns with its window", field.testDriftComesBackWithItsWindow),
+            ("No icicles on the Dock", field.testNoIciclesOnTheDock),
+            ("Snowman stays under the ceiling", field.testSnowmanStaysUnderTheCeiling)
         ]
         let start = Date()
         for (name, body) in checks {

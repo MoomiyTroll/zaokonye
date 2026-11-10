@@ -16,31 +16,40 @@ enum RenderFailure: LocalizedError {
 final class MetalContext {
     let device: MTLDevice
     let queue: MTLCommandQueue
-    let pipeline: MTLRenderPipelineState
+    let pipelines: SnowPipelines
+    /// The mesh pipeline (kept for callers that draw plain triangle lists).
+    var pipeline: MTLRenderPipelineState { pipelines.mesh }
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw RenderFailure.unavailable }
         guard let queue = device.makeCommandQueue() else { throw RenderFailure.pipeline }
         self.device = device; self.queue = queue
-        guard let url = Bundle.module.url(forResource: "Snow", withExtension: "metal") else { throw RenderFailure.missingShader }
+        guard let url = Self.shaderURL() else { throw RenderFailure.missingShader }
         let source = try String(contentsOf: url, encoding: .utf8)
-        let library = try device.makeLibrary(source: source, options: nil)
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.label = "Sugrob / transparent snow"
-        descriptor.vertexFunction = library.makeFunction(name: "snowVertex")
-        descriptor.fragmentFunction = library.makeFunction(name: "snowFragment")
-        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-        let blend = descriptor.colorAttachments[0]!
-        blend.isBlendingEnabled = true
-        blend.sourceRGBBlendFactor = .one
-        blend.destinationRGBBlendFactor = .oneMinusSourceAlpha
-        blend.sourceAlphaBlendFactor = .one
-        blend.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        pipelines = try SnowPipelines(device: device, source: source)
     }
 
-    /// Diagnostics render. `scale` 2 matches a Retina display; `backdrop` draws plain window panes
-    /// behind the snow so poses next to windows read in the picture.
+    /// Finds Snow.metal without `Bundle.module`: SwiftPM's accessor looks next to the .app (or at the absolute
+    /// .build path baked into the binary) and traps when it is missing. scripts/build.sh puts the resource
+    /// bundle in Contents/Resources; `swift run` and diagnostics find it next to the executable.
+    static func shaderURL() -> URL? {
+        let name = "Sugrob_Sugrob.bundle"
+        var roots: [URL] = []
+        if let resources = Bundle.main.resourceURL { roots.append(resources) }
+        roots.append(Bundle.main.bundleURL)
+        if let executable = Bundle.main.executableURL { roots.append(executable.deletingLastPathComponent()) }
+        for root in roots {
+            let candidate = root.appendingPathComponent(name)
+            if let bundle = Bundle(url: candidate), let url = bundle.url(forResource: "Snow", withExtension: "metal") { return url }
+            let direct = candidate.appendingPathComponent("Snow.metal")
+            if FileManager.default.fileExists(atPath: direct.path) { return direct }
+        }
+        return Bundle.main.url(forResource: "Snow", withExtension: "metal")
+    }
+
+    /// Diagnostics render through the live frame path. `scale` 2 matches a Retina display; `backdrop` draws
+    /// plain window panes behind the snow so poses next to windows read in the picture.
+    @MainActor
     func renderPNG(world: SnowWorld, to url: URL, tint: SIMD3<Float> = SIMD3(1, 1, 1), scale: Int = 1,
                    backdrop: [Rect] = []) throws {
         let scale = max(1, min(4, scale))
@@ -54,36 +63,12 @@ final class MetalContext {
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
         // `--light` renders on a light wallpaper tone to check that snow still reads there.
-        pass.colorAttachments[0].clearColor = CommandLine.arguments.contains("--light")
+        let light = CommandLine.arguments.contains("--light")
+        pass.colorAttachments[0].clearColor = light
             ? MTLClearColor(red: 0.86, green: 0.88, blue: 0.9, alpha: 1)
             : MTLClearColor(red: 0.045, green: 0.075, blue: 0.09, alpha: 1)
-        if let encoder = command.makeRenderCommandEncoder(descriptor: pass) {
-            let light = CommandLine.arguments.contains("--light")
-            let pane: SIMD4<Float> = light ? SIMD4(0.975, 0.975, 0.98, 1) : SIMD4(0.12, 0.135, 0.16, 1)
-            let bar: SIMD4<Float> = light ? SIMD4(0.92, 0.925, 0.935, 1) : SIMD4(0.165, 0.18, 0.21, 1)
-            var vertices: [GPUVertex] = []
-            for rect in backdrop {
-                for (r, color) in [(rect, pane), (Rect(x: rect.x, y: rect.y, width: rect.width, height: min(28, rect.height)), bar)] {
-                    func v(_ x: Double, _ y: Double) -> GPUVertex {
-                        GPUVertex(position: SIMD2(Float(x), Float(y)), uv: .zero, color: color, style: SIMD2(SnowStyle.flat, 0))
-                    }
-                    vertices.append(contentsOf: [v(r.x, r.y), v(r.maxX, r.y), v(r.maxX, r.maxY), v(r.x, r.y), v(r.maxX, r.maxY), v(r.x, r.maxY)])
-                }
-            }
-            vertices += SnowMesh.vertices(world: world, opacity: 1)
-            if !vertices.isEmpty, let buffer = device.makeBuffer(bytes: vertices, length: vertices.count * MemoryLayout<GPUVertex>.stride, options: []) {
-                var viewport = SIMD2<Float>(Float(world.width), Float(world.height))
-                encoder.setRenderPipelineState(pipeline)
-                encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-                encoder.setVertexBytes(&viewport, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
-                var time = shaderTime(world.elapsed)
-                encoder.setFragmentBytes(&time, length: MemoryLayout<Float>.stride, index: 0)
-                var tintValue = SIMD4<Float>(tint, 1)
-                encoder.setFragmentBytes(&tintValue, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
-                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
-            }
-            encoder.endEncoding()
-        }
+        let frame = SnowFrameRenderer(pipelines: pipelines, world: world)
+        frame.encode(command: command, pass: pass, opacity: 1, tint: tint, backdrop: SnowMesh.backdrop(backdrop, light: light))
         guard let blit = command.makeBlitCommandEncoder() else { throw RenderFailure.pipeline }
         blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
                   sourceSize: MTLSize(width: width, height: height, depth: 1), to: bytes,
@@ -100,26 +85,29 @@ final class MetalContext {
     }
 }
 
-/// Sparkle clock for the shader, wrapped so Float precision holds over long sessions.
-private func shaderTime(_ elapsed: Double) -> Float {
-    Float(elapsed.truncatingRemainder(dividingBy: 2048))
-}
-
 @MainActor
 final class SnowRenderer: NSObject, MTKViewDelegate {
     let context: MetalContext
     let world: SnowWorld
+    let frame: SnowFrameRenderer
     var opacity: Double = 1
     /// Multiplier for snow colour, e.g. picked up from the wallpaper. (1,1,1) = pure snow.
     var tint = SIMD3<Float>(1, 1, 1)
     var beforeFrame: (() -> Void)?
+    /// Adaptive frame pacing (desktop overlay): the display rate while something moves fast or the user
+    /// interacts, `calmFramesPerSecond` for plain snowfall. Off by default so embedders keep their own rate.
+    var adaptivePacing = false
+    var calmFramesPerSecond = 30
+    var fastFramesPerSecond = 60
+    /// Extra reason to run fast, decided by the owner (cursor near snow, window being dragged …).
+    var interacting: () -> Bool = { false }
     private var previousTime: CFTimeInterval = 0
-    private var buffers: [MTLBuffer?] = [nil, nil, nil]
-    private var frameIndex = 0
     private let inFlight = DispatchSemaphore(value: 3)
+    private var fastUntil: CFTimeInterval = 0
 
     init(context: MetalContext, world: SnowWorld) {
         self.context = context; self.world = world
+        frame = SnowFrameRenderer(pipelines: context.pipelines, world: world)
     }
 
     func configure(_ view: MTKView) {
@@ -149,13 +137,27 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             world.update(delta: previousTime == 0 ? 1.0 / 60 : time - previousTime)
         }
         previousTime = time
+        if adaptivePacing { pace(view, now: time) }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let command = context.queue.makeCommandBuffer() else { inFlight.signal(); return }
-        encode(command: command, pass: pass)
+        frame.encode(command: command, pass: pass, opacity: opacity, tint: Self.sanitized(tint))
         command.present(drawable)
         let semaphore = inFlight
         command.addCompletedHandler { _ in semaphore.signal() }
-        command.commit(); frameIndex += 1
+        command.commit()
+    }
+
+    /// Picks the frame rate for the next frames. Fast mode lingers a moment so it doesn't flap.
+    func pace(_ view: MTKView, now: CFTimeInterval) {
+        if interacting() || frame.wantsFastFrames { fastUntil = now + 0.8 }
+        let target = now < fastUntil ? fastFramesPerSecond : calmFramesPerSecond
+        if view.preferredFramesPerSecond != target { view.preferredFramesPerSecond = target }
+    }
+
+    /// Current pacing decision (diagnostics).
+    func pacedRate(now: CFTimeInterval) -> Int {
+        if interacting() || frame.wantsFastFrames { fastUntil = now + 0.8 }
+        return now < fastUntil ? fastFramesPerSecond : calmFramesPerSecond
     }
 
     /// Diagnostics: one frame of the live path into an offscreen target.
@@ -164,36 +166,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         beforeFrame?()
         world.update(delta: delta)
         guard let command = context.queue.makeCommandBuffer() else { inFlight.signal(); return }
-        encode(command: command, pass: pass)
+        frame.encode(command: command, pass: pass, opacity: opacity, tint: Self.sanitized(tint))
         let semaphore = inFlight
         command.addCompletedHandler { buffer in completed(buffer); semaphore.signal() }
-        command.commit(); frameIndex += 1
-    }
-
-    private func encode(command: MTLCommandBuffer, pass: MTLRenderPassDescriptor) {
-        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
-        let vertices = SnowMesh.vertices(world: world, opacity: opacity)
-        if !vertices.isEmpty {
-            let length = vertices.count * MemoryLayout<GPUVertex>.stride
-            let index = frameIndex % 3
-            if buffers[index] == nil || buffers[index]!.length < length {
-                buffers[index] = context.device.makeBuffer(length: max(65536, length * 2), options: .storageModeShared)
-            }
-            if let buffer = buffers[index] {
-                vertices.withUnsafeBytes { source in
-                    if let pointer = source.baseAddress { memcpy(buffer.contents(), pointer, length) }
-                }
-                var viewport = SIMD2<Float>(Float(world.width), Float(world.height))
-                encoder.setRenderPipelineState(context.pipeline)
-                encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-                encoder.setVertexBytes(&viewport, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
-                var time = shaderTime(world.elapsed)
-                encoder.setFragmentBytes(&time, length: MemoryLayout<Float>.stride, index: 0)
-                var tintValue = SIMD4<Float>(Self.sanitized(tint), 1)
-                encoder.setFragmentBytes(&tintValue, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
-                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
-            }
-        }
-        encoder.endEncoding()
+        command.commit()
     }
 }

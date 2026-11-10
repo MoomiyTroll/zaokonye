@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 /// What falls from the sky and what lies on the windows.
 enum Season: String, Codable, CaseIterable, Sendable {
@@ -93,4 +94,61 @@ enum Holiday: Equatable, Sendable {
     }
 
     var isFestive: Bool { self != .none }
+}
+
+/// How each season's falling particles look and move. The renderer maps `kind` to a sprite shape;
+/// all numbers are relative to winter snow (1 = same as snow).
+struct SeasonParticleStyle: Equatable, Sendable {
+    enum Kind: String, Sendable { case snowflake, petal, raindrop, leaf, firefly }
+
+    var kind: Kind
+    /// Base colours (linear RGB); each particle picks one.
+    var colors: [SIMD3<Float>]
+    var sizeScale: Double
+    var fallSpeedScale: Double
+    /// Side-to-side drift amplitude relative to snow.
+    var swayScale: Double
+    /// Radians per second of tumbling; 0 = none.
+    var spin: Double
+    /// Density relative to the snowfall mode's snow count.
+    var densityScale: Double
+    /// Whether particles settle on window edges (petals and leaves pile thinly; rain runs down instead).
+    var settles: Bool
+    /// Fireflies glow and wander instead of falling.
+    var glows: Bool
+
+    static func forSeason(_ season: Season, night: Bool) -> [SeasonParticleStyle] {
+        switch season {
+        case .winter:
+            return [SeasonParticleStyle(kind: .snowflake, colors: [SIMD3(0.97, 0.98, 1)], sizeScale: 1, fallSpeedScale: 1,
+                                        swayScale: 1, spin: 0, densityScale: 1, settles: true, glows: false)]
+        case .spring:
+            return [SeasonParticleStyle(kind: .petal,
+                                        colors: [SIMD3(1.0, 0.80, 0.86), SIMD3(0.99, 0.70, 0.80), SIMD3(1.0, 0.90, 0.93)],
+                                        sizeScale: 2.2, fallSpeedScale: 0.55, swayScale: 2.4, spin: 2.2,
+                                        densityScale: 0.22, settles: true, glows: false)]
+        case .summer:
+            var styles = [SeasonParticleStyle(kind: .raindrop, colors: [SIMD3(0.72, 0.82, 0.95)], sizeScale: 1.1,
+                                              fallSpeedScale: 6.5, swayScale: 0.1, spin: 0, densityScale: 0.5,
+                                              settles: false, glows: false)]
+            if night {
+                styles.append(SeasonParticleStyle(kind: .firefly, colors: [SIMD3(0.85, 1.0, 0.45), SIMD3(1.0, 0.9, 0.4)],
+                                                  sizeScale: 1.4, fallSpeedScale: 0.05, swayScale: 3, spin: 0,
+                                                  densityScale: 0.03, settles: false, glows: true))
+            }
+            return styles
+        case .autumn:
+            return [SeasonParticleStyle(kind: .leaf,
+                                        colors: [SIMD3(0.93, 0.45, 0.14), SIMD3(0.85, 0.22, 0.12), SIMD3(0.95, 0.70, 0.20),
+                                                 SIMD3(0.62, 0.30, 0.12)],
+                                        sizeScale: 3.4, fallSpeedScale: 0.6, swayScale: 3.0, spin: 1.6,
+                                        densityScale: 0.12, settles: true, glows: false)]
+        }
+    }
+
+    /// Night = 20:00–06:00 local time (fireflies, dimmer garlands are brighter relative to the scene).
+    static func isNight(_ date: Date, calendar: Calendar = .current) -> Bool {
+        let hour = calendar.component(.hour, from: date)
+        return hour >= 20 || hour < 6
+    }
 }

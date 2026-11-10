@@ -180,8 +180,11 @@ final class GIFRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     func record(filter: SCContentFilter, configuration: SCStreamConfiguration) async throws -> Int {
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        self.stream = stream
+        queue.sync { self.stream = stream }
         try await stream.startCapture()
+        // A second ⌃⌥⌘G may have arrived while the stream was starting: complete() then ran with
+        // nothing to stop, so stop the freshly started stream here instead of leaking it.
+        if queue.sync(execute: { self.finished }) { try? await stream.stopCapture() }
         // Страховка: если кадры не идут (экран стоит), всё равно закончить вовремя.
         queue.asyncAfter(deadline: .now() + seconds + 0.6) { [weak self] in self?.complete(error: nil) }
         return try await withCheckedThrowingContinuation { continuation in

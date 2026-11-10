@@ -71,7 +71,9 @@ final class SnowmanTests {
         expectEqual(c.foot.y, top(world, 1, c.foot.x) + 1.5, accuracy: 0.6)
         let rig = c.rig()
         expectLess(rig.head.y, rig.middle.y); expectLess(rig.middle.y, rig.base.y)
-        expectTrue(world.hitTest(rig.middle, tool: .mitten))
+        expectFalse(world.hitTest(rig.middle, tool: .mitten))
+        expectTrue(world.hitTest(rig.middle, tool: .mitten, alternate: true))
+        expectTrue(world.hitTest(rig.middle, tool: .finger))
 
         // Switched off: it turns back into a static three-ball snowman.
         world.configuration.livingSnowman = false

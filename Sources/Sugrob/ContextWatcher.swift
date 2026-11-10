@@ -34,7 +34,11 @@ enum PauseReason: Equatable {
 @MainActor
 final class ContextWatcher {
     var onChange: ((PauseReason?) -> Void)?
+    /// Called when the set of displays covered by a fullscreen app changes (partial fullscreen:
+    /// only those displays lose their snow, the others keep it).
+    var onFullscreenDisplaysChange: ((Set<CGDirectDisplayID>) -> Void)?
     private(set) var reason: PauseReason?
+    private(set) var fullscreenDisplays: Set<CGDirectDisplayID> = []
     private var timer: Timer?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private let ownPID = ProcessInfo.processInfo.processIdentifier
@@ -66,6 +70,7 @@ final class ContextWatcher {
         timer?.invalidate(); timer = nil
         for (center, observer) in observers { center.removeObserver(observer) }
         observers = []
+        publishFullscreen([])
         publish(nil)
     }
 
@@ -83,9 +88,12 @@ final class ContextWatcher {
     func evaluate() {
         guard isActive else { return }
         let next: PauseReason?
+        let fullscreen = frontmostFullscreenDisplays()
+        let allCovered = !fullscreen.isEmpty && fullscreen.count >= NSScreen.screens.count
+        publishFullscreen(allCovered ? [] : fullscreen)
         if Self.cameraInUse() || microphoneInUse() {
             next = .call
-        } else if frontmostAppIsFullscreen() {
+        } else if allCovered {
             next = .fullscreen
         } else if Self.batteryLow() {
             next = .lowBattery
@@ -93,6 +101,12 @@ final class ContextWatcher {
             next = nil
         }
         publish(next)
+    }
+
+    private func publishFullscreen(_ displays: Set<CGDirectDisplayID>) {
+        guard displays != fullscreenDisplays else { return }
+        fullscreenDisplays = displays
+        onFullscreenDisplaysChange?(displays)
     }
 
     private func publish(_ next: PauseReason?) {
@@ -179,24 +193,31 @@ final class ContextWatcher {
 
     // MARK: Fullscreen (CGWindowList, только рамки — разрешение на запись экрана не нужно)
 
-    private func frontmostAppIsFullscreen() -> Bool {
+    /// Displays fully covered by a window of the frontmost app.
+    private func frontmostFullscreenDisplays() -> Set<CGDirectDisplayID> {
         guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ownPID,
-              let primary = NSScreen.screens.first else { return false }
+              let primary = NSScreen.screens.first else { return [] }
         // Рамки CGWindow — от левого верхнего угла главного экрана, у NSScreen — от левого нижнего.
-        let screens = NSScreen.screens.map { screen -> CGRect in
+        let screens = NSScreen.screens.map { screen -> (CGDirectDisplayID, CGRect) in
             let frame = screen.frame
-            return CGRect(x: frame.minX, y: primary.frame.maxY - frame.maxY, width: frame.width, height: frame.height)
+            return (Self.displayID(of: screen),
+                    CGRect(x: frame.minX, y: primary.frame.maxY - frame.maxY, width: frame.width, height: frame.height))
         }
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return false }
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
+        var covered: Set<CGDirectDisplayID> = []
         for info in list {
             guard (info[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == app.processIdentifier,
                   (info[kCGWindowLayer as String] as? Int) == 0,
                   let boundsDictionary = info[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: boundsDictionary as CFDictionary) else { continue }
-            if screens.contains(where: { Self.matches(bounds, $0) }) { return true }
+            for (id, rect) in screens where Self.matches(bounds, rect) { covered.insert(id) }
         }
-        return false
+        return covered
+    }
+
+    static func displayID(of screen: NSScreen) -> CGDirectDisplayID {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
     }
 
     private static func matches(_ a: CGRect, _ b: CGRect) -> Bool {

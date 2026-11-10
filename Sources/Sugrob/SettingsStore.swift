@@ -40,7 +40,7 @@ struct Preferences: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Preferences.defaults
-        snowfall = try c.decodeIfPresent(Snowfall.self, forKey: .snowfall) ?? d.snowfall
+        snowfall = (try? c.decodeIfPresent(Snowfall.self, forKey: .snowfall)) ?? d.snowfall
         tool = (try? c.decodeIfPresent(SnowTool.self, forKey: .tool)) ?? d.tool
         wind = try c.decodeIfPresent(Point.self, forKey: .wind) ?? d.wind
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
@@ -70,8 +70,15 @@ struct Preferences: Codable, Equatable {
 @MainActor
 final class SettingsStore: ObservableObject {
     @Published var preferences: Preferences
-    @Published var enabled = true
-    @Published var paused = false
+    /// Survive restarts (launch at login): a user who switched snow off keeps it off.
+    @Published var enabled = UserDefaults.standard.object(forKey: "Sugrob.Enabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(enabled, forKey: "Sugrob.Enabled") }
+    }
+    @Published var paused = UserDefaults.standard.bool(forKey: "Sugrob.Paused") {
+        didSet { UserDefaults.standard.set(paused, forKey: "Sugrob.Paused") }
+    }
+    /// Global shortcuts that could not be registered (taken by another app).
+    @Published var hotkeyConflicts: [String] = []
     @Published var errorMessage: String?
     @Published var loginEnabled: Bool
     @Published var economyActive = false
@@ -115,7 +122,11 @@ final class SettingsStore: ObservableObject {
     var holiday: Holiday { preferences.newYear ? Holiday.at(Date()) : .none }
 
     /// Real weather in use (only while the toggle is on and a report arrived).
-    var activeWeather: WeatherReport? { preferences.realWeather ? weather : nil }
+    /// Reports older than 3 hours are ignored: a week offline must not keep a three-day-old blizzard.
+    var activeWeather: WeatherReport? {
+        guard preferences.realWeather, let weather, Date().timeIntervalSince(weather.fetchedAt) < 3 * 3600 else { return nil }
+        return weather
+    }
 
     var configuration: SnowConfiguration {
         var result = SnowConfiguration()

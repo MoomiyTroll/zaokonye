@@ -254,6 +254,15 @@ struct SettingsView: View {
             }
             .glassGroup(spacing: 8)
             .disabled(store.capturing != nil)
+            if !store.hotkeyConflicts.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "keyboard.badge.exclamationmark").font(.system(size: 10, weight: .medium))
+                    Text("\(store.hotkeyConflicts.joined(separator: ", ")) заняты другим приложением — работают кнопки")
+                        .lineLimit(1).minimumScaleFactor(0.85)
+                }
+                .font(.system(size: 10)).foregroundStyle(Night.warning)
+                .padding(.leading, 2)
+            }
             if store.screenRecordingNeeded {
                 permissionCard.transition(.opacity.combined(with: .move(edge: .top)))
             }

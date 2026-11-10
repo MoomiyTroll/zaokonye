@@ -6,6 +6,8 @@ struct DesktopSnapshot {
     /// The active window: the frontmost application's first window, else the first ordinary
     /// application window in front-to-back order. Its drift thaws.
     var activeWindowID: UInt32? = nil
+    /// Windows of the Dock process (no icicles there).
+    var dockWindowIDs: Set<UInt32> = []
     var windowCount: Int { windows.count }
 }
 
@@ -58,7 +60,8 @@ enum WindowTracker {
         let ordinary = candidates.filter { $0.owner == .application && $0.layer == 0 && selected.contains($0.id) }
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let active = ordinary.first { $0.processID == frontPID } ?? ordinary.first
-        return DesktopSnapshot(windows: windows, activeWindowID: active?.id)
+        let docks = Set(candidates.filter { $0.owner == .dock }.map(\.id))
+        return DesktopSnapshot(windows: windows, activeWindowID: active?.id, dockWindowIDs: docks)
     }
 
     static func surfaces(for screen: NSScreen, snapshot: DesktopSnapshot) -> [SurfaceGeometry] {

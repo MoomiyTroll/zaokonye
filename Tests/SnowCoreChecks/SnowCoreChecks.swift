@@ -338,8 +338,11 @@ final class WinterTests {
         guard let icicle = world.icicles.max(by: { $0.length < $1.length }) else { return }
         let x = 40 + icicle.fraction * 700
         let onIcicle = Point(x, 200 + min(4, icicle.length / 2))
-        expectTrue(world.hitTest(onIcicle, tool: .mitten))
-        expectFalse(world.hitTest(Point(x + 30, 260), tool: .mitten))
+        // The mitten passes clicks through icicles unless ⌥ is held; the snowball tool takes them.
+        expectFalse(world.hitTest(onIcicle, tool: .mitten))
+        expectTrue(world.hitTest(onIcicle, tool: .mitten, alternate: true))
+        expectTrue(world.hitTest(onIcicle, tool: .snowball))
+        expectFalse(world.hitTest(Point(x + 30, 260), tool: .mitten, alternate: true))
         let count = world.icicles.count
         expectTrue(world.breakIcicle(at: onIcicle))
         expectEqual(world.icicles.count, count - 1)

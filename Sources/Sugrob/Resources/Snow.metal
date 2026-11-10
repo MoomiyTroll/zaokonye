@@ -5,7 +5,15 @@ using namespace metal;
 // 0 flake, 1 snowball, 2 flat, 3 crystal, 4 drift/chunk, 5 contact shadow, 6 coal, 7 carrot, 8 scarf,
 // 9 icicle, 10 ice shard, 11 water drop, 12 snowball splat, 13 frost fern stroke, 14 frost haze,
 // 15 twig (snowman arm), 16 knitted beanie / pompom.
-// Output is premultiplied alpha. Fragment buffer 1 holds the wallpaper tint (float4, rgb used; 1,1,1 = none).
+// Output is premultiplied alpha. Fragment buffers: 0 time (float), 1 wallpaper tint (float4, rgb used;
+// 1,1,1 = none), 2 FrameUniforms (frost reveal).
+//
+// Three vertex stages share the fragment stage `snowFragment`:
+//   snowVertex     — triangle lists from SnowMesh (drifts, icicles, snowman …), vertex buffer 0, viewport at 1.
+//   particleVertex — instanced quads for simulated particles (GPUParticle at buffer 0, viewport at 1).
+//   fieldVertex    — instanced, stateless procedural snowfall (FieldUniforms at buffer 0, no per-flake data).
+// New particle kinds (seasons): add a case to ParticleKind (SnowField.swift) and map it in `particleStyle`;
+// new materials get a style id in SnowStyle (SnowMesh.swift) and a branch in `shade`.
 
 struct SnowVertex {
     float2 position;
@@ -20,21 +28,176 @@ struct Raster {
     float2 style;
 };
 
+// Simulated particle instance (SnowPipeline.swift GPUParticle, 32 bytes).
+struct ParticleInstance {
+    float2 position;
+    float2 axis;      // unit direction of the quad's u axis times stretch (1,0 = upright, round)
+    float radius;     // half size of the quad in points
+    float opacity;
+    float style;      // SnowStyle id
+    float param;      // style parameter (depth, rotation …)
+};
+
+// One procedural field (SnowPipeline.swift FieldUniforms, 80 bytes). Mirrors SnowField.flake in SnowCore.
+struct FieldUniforms {
+    float2 viewport;
+    float2 pointer;
+    float fall;
+    float drift;
+    float time;
+    float fallRate;
+    float windSpeed;
+    float turbulence;
+    float pointerPush;
+    float opacity;
+    float depthLow;
+    float depthHigh;
+    float depthBias;
+    float sizeScale;
+    uint firstIndex;
+    uint seed;
+    uint kind;
+    uint pad;
+};
+
+struct FrameUniforms {
+    float frostGrown;     // frost level × 1.06: strokes born before this are visible
+    float frostStrength;  // haze opacity at the corners
+    float2 pad;
+};
+
 constant float3 kSnowLit    = float3(0.925, 0.945, 0.975);
 constant float3 kSnowDeep   = float3(0.66, 0.74, 0.85);
 constant float3 kSnowShadow = float3(0.60, 0.69, 0.82);
 constant float3 kShadowInk  = float3(0.02, 0.045, 0.08);
+
+static float4 clipPosition(float2 p, float2 viewport) {
+    return float4(p.x / viewport.x * 2 - 1, 1 - p.y / viewport.y * 2, 0, 1);
+}
 
 vertex Raster snowVertex(uint id [[vertex_id]],
                          const device SnowVertex *vertices [[buffer(0)]],
                          constant float2 &viewport [[buffer(1)]]) {
     SnowVertex v = vertices[id];
     Raster out;
-    out.position = float4(v.position.x / viewport.x * 2 - 1,
-                         1 - v.position.y / viewport.y * 2, 0, 1);
+    out.position = clipPosition(v.position, viewport);
     out.uv = v.uv;
     out.color = v.color;
     out.style = v.style;
+    return out;
+}
+
+// Corner of a triangle-strip quad: (-1,-1) (1,-1) (-1,1) (1,1).
+static float2 stripCorner(uint vid) {
+    return float2((vid & 1) ? 1.0 : -1.0, (vid & 2) ? 1.0 : -1.0);
+}
+
+vertex Raster particleVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                             const device ParticleInstance *particles [[buffer(0)]],
+                             constant float2 &viewport [[buffer(1)]]) {
+    ParticleInstance p = particles[iid];
+    float2 uv = stripCorner(vid);
+    float2 axis = p.axis;
+    float2 normal = normalize(float2(-axis.y, axis.x));
+    float2 position = p.position + (axis * uv.x + normal * uv.y) * p.radius;
+    Raster out;
+    out.position = clipPosition(position, viewport);
+    out.uv = uv;
+    out.color = float4(1, 1, 1, p.opacity);
+    out.style = float2(p.style, p.param);
+    return out;
+}
+
+// Integer hash shared with SnowField.hash in SnowCore.
+static uint fieldHash(uint x) {
+    x ^= x >> 16; x *= 0x7FEB352Du;
+    x ^= x >> 15; x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    return x;
+}
+static float fieldUnit(uint index, uint slot, uint seed) {
+    return float(fieldHash(index * 8u + slot + seed * 0x9E3779B9u) >> 8) * (1.0 / 16777216.0);
+}
+
+// Material for an airborne particle kind. 0 snow (flake, or crystal for some mid-sized ones), 1 debris.
+// Seasonal kinds (2 petal, 3 raindrop, 4 firefly, 5 leaf) are reserved and fall back to snow until they
+// get their own styles. Returns (style, param) and scales the quad's half size.
+static float2 particleStyle(uint kind, float radius, float depth, float pick, float rotation, thread float &halfSize) {
+    switch (kind) {
+    case 1u:
+        halfSize = radius;
+        return float2(0, 0);
+    default:
+        if (radius > 2.4 && radius < 4.2 && pick < 0.45) {
+            halfSize = radius * 1.3 * 1.35;
+            return float2(3, rotation);
+        }
+        halfSize = radius * (1 + depth * 0.9) * 1.35;
+        return float2(0, depth);
+    }
+}
+
+// Stateless snowfall: flake `iid` of the field is placed from its hash and the integrated clocks.
+vertex Raster fieldVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                          constant FieldUniforms &f [[buffer(0)]]) {
+    uint index = f.firstIndex + iid;
+    uint seed = f.seed;
+    const float P = 512.0, M = 24.0, TP = 2048.0;
+    float spanX = f.viewport.x + 2 * M, spanY = f.viewport.y + 2 * M;
+    float depth = f.depthLow + (f.depthHigh - f.depthLow) * pow(fieldUnit(index, 0, seed), f.depthBias);
+    float radius = 0.5 + 2.3 * pow(depth, 1.3);
+    if (depth > 0.92) radius += (depth - 0.92) / 0.08 * 3.0;
+    float parallax = 0.55 + 0.7 * depth;
+    float speed = (22 + 30 * fieldUnit(index, 1, seed) + radius * 8) * parallax;
+    float fallSpeed = max(1.0, rint(speed * P / spanY)) * spanY / P;
+    float response = rint((0.4 + 0.8 * depth) * 64) / 64;
+    float amplitude = (6 + radius * 4) * (0.6 + 0.8 * fieldUnit(index, 2, seed));
+    float step = 6.2831853 / TP;
+    float frequency = max(1.0, rint((0.5 + 0.6 * fieldUnit(index, 3, seed)) / step)) * step;
+    float phase = fieldUnit(index, 4, seed) * 6.2831853;
+    float t = f.time, turbulence = f.turbulence;
+    float sway = sin(t * frequency + phase);
+    float flutter = sin(t * frequency * 3 + phase * 1.7);
+    float x = fieldUnit(index, 5, seed) * spanX + f.drift * response
+            + sway * amplitude * (1 + turbulence) + flutter * amplitude * 0.6 * turbulence;
+    float y = fieldUnit(index, 6, seed) * spanY + f.fall * fallSpeed + cos(t * frequency * 2 + phase) * amplitude * 0.3 * turbulence;
+    x = x - spanX * floor(x / spanX) - M;
+    y = y - spanY * floor(y / spanY) - M;
+    float u7 = fieldUnit(index, 7, seed);
+    float opacity = (0.28 + 0.62 * depth) * (0.75 + 0.25 * u7);
+    if (depth > 0.92) opacity *= 0.45;
+
+    // The mitten parts the snow around the cursor; nearer flakes give way more.
+    float2 position = float2(x, y);
+    if (f.pointerPush > 0) {
+        float2 d = position - f.pointer;
+        float dist = length(d);
+        float R = 70 + 40 * depth;
+        if (dist < R && dist > 0.001) {
+            float k = 1 - dist / R;
+            position += d / dist * k * k * R * 0.55 * f.pointerPush * (0.4 + 0.6 * depth);
+        }
+    }
+
+    // Fast near flakes (blizzard gusts) stretch along their motion: a hint of motion blur.
+    float2 velocity = float2(f.windSpeed * response + cos(t * frequency + phase) * frequency * amplitude * (1 + turbulence),
+                             f.fallRate * fallSpeed);
+    float v = length(velocity);
+    float stretch = 1 + clamp(v * 0.0035 - 0.25, 0.0, 1.4) * depth;
+    float2 axis = v > 0.001 ? velocity / v : float2(0, 1);
+    // uv.x runs along the motion: swap so the stretched axis is the travel direction.
+    float2 along = axis * stretch, across = float2(-axis.y, axis.x);
+
+    float halfSize;
+    float2 style = particleStyle(f.kind, radius * f.sizeScale, depth, fract(u7 * 7.0), phase + t * (0.2 + u7 * 0.5), halfSize);
+    if (style.x > 2.5) { along = float2(1, 0) * 1.0; across = float2(0, 1); }
+    float2 uv = stripCorner(vid);
+    float2 p = position + (across * uv.x + along * uv.y) * halfSize;
+    Raster out;
+    out.position = clipPosition(p, f.viewport);
+    out.uv = uv;
+    out.color = float4(1, 1, 1, opacity * f.opacity);
+    out.style = style;
     return out;
 }
 
@@ -379,7 +542,9 @@ static float4 splat(Raster in) {
     return result * in.color.a;
 }
 
-static float4 frostStroke(Raster in, float4 fragPos, float time) {
+static float4 frostStroke(Raster in, float4 fragPos, float time, constant FrameUniforms &frame) {
+    // color.y = birth: strokes appear as the frost grows past it.
+    float visible = smoothstep(in.color.y, in.color.y + 0.06, frame.frostGrown);
     float hw = max(in.color.x, 0.2);
     float d = abs(in.uv.y);
     float aa = max(fwidth(in.uv.y), 0.3);
@@ -389,15 +554,19 @@ static float4 frostStroke(Raster in, float4 fragPos, float time) {
     float h = hash2(cell);
     float glitter = step(0.93, h) * pow(max(sin(time * (1.5 + h * 3.0) + h * 40.0), 0.0), 8.0);
     float3 color = mix(float3(0.80, 0.89, 1.0), float3(1.0), saturate(core * 0.6 + glitter));
-    return premul(color, saturate(line * (0.55 + 0.45 * core) + glitter * line * 0.8) * in.color.a);
+    return premul(color, saturate(line * (0.55 + 0.45 * core) + glitter * line * 0.8) * in.color.a * visible);
 }
 
-static float4 frostHaze(Raster in, float4 fragPos) {
+static float4 frostHaze(Raster in, float4 fragPos, constant FrameUniforms &frame) {
+    // uv.x = normalised distance from the corner; color.a = opacity × cursor clearance.
+    float n = in.uv.x;
+    float g = frame.frostGrown;
+    float reveal = frame.frostStrength * (1 - smoothstep(0.05, 1.0, n)) * (1 - smoothstep(g - 0.18, g, n));
     float2 p = fragPos.xy / 40.0;
     float grain = valueNoise(p) * 0.6 + valueNoise(p * 2.3 + 13.0) * 0.4;
     float crystals = smoothstep(0.5, 0.95, valueNoise(fragPos.xy / 11.0 + 7.0) * 0.6 + valueNoise(fragPos.xy / 4.3) * 0.4);
     float3 color = mix(float3(0.82, 0.90, 1.0), float3(0.97, 0.99, 1.0), crystals);
-    return premul(color, in.color.a * (0.6 + 0.5 * grain + 0.25 * crystals));
+    return premul(color, in.color.a * reveal * (0.6 + 0.5 * grain + 0.25 * crystals));
 }
 
 static float4 twig(Raster in) {
@@ -467,7 +636,7 @@ static float4 applyTint(float4 c, float3 tint) {
     return float4(saturate(rgb) * c.a, c.a);
 }
 
-static float4 shade(Raster in, float time) {
+static float4 shade(Raster in, float time, constant FrameUniforms &frame) {
     float style = in.style.x;
     if (style < 0.5) return flake(in);
     if (style < 1.5) return snowball(in);
@@ -482,15 +651,15 @@ static float4 shade(Raster in, float time) {
     if (style < 10.5) return shard(in, time);
     if (style < 11.5) return waterDrop(in);
     if (style < 12.5) return splat(in);
-    if (style < 13.5) return frostStroke(in, in.position, time);
-    if (style < 14.5) return frostHaze(in, in.position);
+    if (style < 13.5) return frostStroke(in, in.position, time, frame);
+    if (style < 14.5) return frostHaze(in, in.position, frame);
     if (style < 15.5) return twig(in);
     return beanie(in);
 }
 
 fragment float4 snowFragment(Raster in [[stage_in]], constant float &time [[buffer(0)]],
-                             constant float4 &tint [[buffer(1)]]) {
-    float4 color = shade(in, time);
+                             constant float4 &tint [[buffer(1)]], constant FrameUniforms &frame [[buffer(2)]]) {
+    float4 color = shade(in, time, frame);
     float style = in.style.x;
     // Flat fills and coloured props (coal, carrot, scarf, twigs, hat) keep their own colours.
     bool prop = (style > 1.5 && style < 2.5) || (style > 5.5 && style < 8.5) || style > 14.5;

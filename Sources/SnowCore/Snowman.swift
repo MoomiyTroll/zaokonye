@@ -137,6 +137,8 @@ public struct SnowmanCharacter: Sendable {
     var duration = 1.0
     var walkTarget: Double?
     var walkOffEdge = false
+    /// Leaving a surface whose headroom is under `characterCeiling`: it steps off and lands on its feet.
+    var escapingCeiling = false
     var squashVelocity = 0.0
     var leanVelocity = 0.0
     var leanTarget = 0.0
@@ -350,7 +352,7 @@ extension SnowWorld {
         if !c.dragged, p.distance(to: c.grabStart) > 4 { c.dragged = true }
         if c.dragged {
             let x = min(width - c.baseRadius, max(c.baseRadius, p.x + c.grabOffset.x))
-            let y = min(height - 2, max(c.height * 0.6, p.y + c.grabOffset.y))
+            let y = min(height - 2, max(max(c.height * 0.6, characterCeiling + c.height), p.y + c.grabOffset.y))
             if abs(x - c.foot.x) > 0.5 { c.heading = x > c.foot.x ? 1 : -1 }
             c.foot = Point(x, y)
         }
@@ -604,6 +606,7 @@ extension SnowWorld {
             return
         default: break
         }
+        if c.state == .idle, c.stateTime > 0.4, underCeiling(c) { escapeCeiling(&c); return }
         if wantsToWave(c, distance: near) {
             c.waveCooldown = 7
             enter(&c, .waving, duration: 1.5)
@@ -616,7 +619,25 @@ extension SnowWorld {
         c.waveCooldown <= 0 && distance < max(110, c.height * 1.5) && pointerTravel > 40
     }
 
+    /// True when the hat would poke above `characterCeiling` while standing on its current surface.
+    func underCeiling(_ c: SnowmanCharacter) -> Bool {
+        characterCeiling > 0 && c.surfaceID != 0 && c.foot.y - c.height < characterCeiling
+    }
+
+    /// Walks to the nearer end of its drift and steps off, landing on its feet below.
+    func escapeCeiling(_ c: inout SnowmanCharacter) {
+        guard let s = c.surfaceID.flatMap(surfaceIndex) else { enter(&c, .idle, duration: 1); return }
+        let run = walkRun(s, x: c.foot.x)
+        let margin = c.baseRadius * 0.6
+        let direction = c.foot.x - run.lowerBound < run.upperBound - c.foot.x ? -1.0 : 1.0
+        c.plan = nil; c.heading = direction
+        c.walkOffEdge = true; c.escapingCeiling = true
+        c.walkTarget = direction < 0 ? run.lowerBound - margin * 4 : run.upperBound + margin * 4
+        enter(&c, .walking, duration: 60)
+    }
+
     func chooseNextAction(_ c: inout SnowmanCharacter) {
+        if underCeiling(c) { escapeCeiling(&c); return }
         let roll = lifeRandom.unit()
         if roll < 0.36, let plan = climbPlan(for: c) { beginPlan(&c, plan); return }
         if roll < 0.74 { beginWander(&c); return }
@@ -633,7 +654,7 @@ extension SnowWorld {
         let roomLeft = c.foot.x - run.lowerBound - margin, roomRight = run.upperBound - c.foot.x - margin
         if (direction < 0 ? roomLeft : roomRight) < 24 { direction = -direction }
         let room = direction < 0 ? roomLeft : roomRight
-        c.plan = nil; c.heading = direction
+        c.plan = nil; c.heading = direction; c.escapingCeiling = false
         if surfaces[s].geometry.id != 0, room < 200, lifeRandom.unit() < 0.3 {
             // Curiosity wins: it walks to the very end, wobbles there and may fall off.
             c.walkOffEdge = true
@@ -700,7 +721,10 @@ extension SnowWorld {
         guard c.stateTime >= c.duration else { return }
         if c.walkOffEdge {
             c.walkOffEdge = false
+            let escaping = c.escapingCeiling
+            c.escapingCeiling = false
             startFall(&c, kick: Point(c.heading * 70, -80))
+            if escaping { c.gentle = true }
         } else {
             c.heading = -c.heading
             c.walkTarget = c.foot.x + c.heading * 50
@@ -709,6 +733,7 @@ extension SnowWorld {
     }
 
     func pressFootprint(_ s: Int, x: Double, strength: Double) {
+        markDisturbed()
         let g = surfaces[s].geometry
         guard configuration.accumulation, let i = g.bin(at: x), g.exposed[i] else { return }
         for j in max(0, i - 1)...min(g.binCount - 1, i + 1) where g.exposed[j] && surfaces[s].depths[j] > 1.5 {
@@ -730,7 +755,7 @@ extension SnowWorld {
             let g = surfaces[t].geometry
             guard g.id != 0, g.id != id else { continue }
             let rise = c.foot.y - g.y
-            guard rise > 14 else { continue }
+            guard rise > 14, g.y - c.height >= characterCeiling else { continue }
             for side in [-1.0, 1.0] {
                 let edge = side < 0 ? g.x : g.x + g.width
                 let landing = edge - side * (r + 14)
