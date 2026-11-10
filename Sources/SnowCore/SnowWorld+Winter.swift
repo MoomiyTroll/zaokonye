@@ -53,15 +53,25 @@ extension SnowWorld {
         let g = surfaces[s].geometry
         var samples: [RemovedSnowSample] = []
         var dust: [Point] = []
-        for i in surfaces[s].depths.indices where g.exposed[i] && surfaces[s].depths[i] > 0.8 {
+        let petals = layer == .petals
+        var removed = 0.0
+        for i in surfaces[s].depths.indices where g.exposed[i] && surfaces[s].depths[i] > (petals ? 0.3 : 0.8) {
             let x = g.x + Double(i) * SurfaceGeometry.spacing
             let old = surfaces[s].depths[i]
             let keep = old * winterRandom.value(0.03, 0.22)
             surfaces[s].depths[i] = keep; surfaces[s].packed[i] = 0
+            removed += old - keep
             samples.append(RemovedSnowSample(x: x, top: g.y - old, bottom: g.y - keep))
             if dust.count < 8, i % 9 == 0 { dust.append(Point(x, g.y - old)) }
         }
         let velocity = surfaces[s].velocity
+        if petals {
+            // A shaken window throws its petals into the air.
+            scatterPetals(from: dust, removed: removed, cursor: Point(g.x + g.width / 2, g.y + 30), velocity: velocity)
+            liftLeaves(on: g.id, velocity: velocity)
+            return
+        }
+        if !leaves.isEmpty { liftLeaves(on: g.id, velocity: velocity) }
         chunkSystem.detach(samples, surfaceID: g.id, cursor: Point(g.x + g.width / 2, g.y), velocity: velocity, tool: .shovel)
         for p in dust { burst(at: p) }
         emit(.driftShaken(at: Point(g.x + g.width / 2, g.y)))
@@ -121,6 +131,13 @@ extension SnowWorld {
         surfaces[s].depths = next
         surfaces[s].spill += spilled
         guard surfaces[s].spill >= 14 else { return }
+        if layer == .petals {
+            let trailingX = direction < 0 ? g.x : g.x + g.width
+            scatterPetals(from: [Point(trailingX, g.y - 2)], removed: surfaces[s].spill / SurfaceGeometry.spacing,
+                          cursor: Point(trailingX - (direction < 0 ? -20 : 20), g.y), velocity: Point(vx * 0.4, 0))
+            surfaces[s].spill = 0
+            return
+        }
         // Shed the spill as a small clump from the trailing corner.
         let thickness = min(9, surfaces[s].spill / 12)
         let trailingX = direction < 0 ? g.x : g.x + g.width
@@ -151,7 +168,7 @@ extension SnowWorld {
             let mean = count > 0 ? sum / Double(count) : 0
             if mean > 2.5 { surfaces[s].age += dt } else if mean < 0.8 { surfaces[s].age = 0 }
         }
-        guard configuration.melting, let id = activeSurfaceID, id != 0, let s = surfaceIndex(id) else { return }
+        guard configuration.melting, layer == .snow, let id = activeSurfaceID, id != 0, let s = surfaceIndex(id) else { return }
         // About 1 pt of depth per 40 s.
         let loss = dt / 40
         var remaining = 0.0
@@ -220,6 +237,13 @@ extension SnowWorld {
                     if winterRandom.unit() < dt * 0.9 { drop.stuck = winterRandom.value(0.15, 0.8) }
                 }
                 drop.offset.y += drop.velocity.y * dt
+                if drop.onFace {
+                    // Rain drop running down the glass with a slight wander; it dries out on the way.
+                    let wobble = sin(drop.offset.y * 0.13 + drop.radius * 9) * 0.9
+                    drop.position = Point(g.x + drop.offset.x + wobble, g.y + drop.offset.y)
+                    if drop.lifetime > 0, g.height <= 0 || drop.offset.y < g.height - 8 { survivors.append(drop) }
+                    continue
+                }
                 let t = drop.offset.y
                 let inset = t < r ? r - sqrt(max(0, r * r - (r - t) * (r - t))) : 0
                 let right = drop.offset.x > 0
@@ -284,6 +308,8 @@ extension SnowWorld {
             if !icicles.isEmpty { icicles.removeAll() }
             return
         }
+        // Outside winter icicles never grow; the ones left melt away within seconds.
+        guard configuration.season == .winter else { meltIcicles(dt: dt); return }
         let scale = max(0, icicleTimeScale)
         var k = icicles.count - 1
         while k >= 0 {
@@ -457,7 +483,7 @@ extension SnowWorld {
             for surface in surfaces where surface.geometry.id != 0 {
                 guard let top = surface.height(at: ball.position.x), beforeBottom <= top, ball.position.y + r >= top else { continue }
                 // Lands in the drift on a window's top edge.
-                if configuration.accumulation {
+                if snowSettles {
                     depositChunk(SnowChunkImpact(position: Point(ball.position.x, top), surfaceID: surface.geometry.id,
                                                  area: .pi * r * r * 0.7))
                 }
@@ -514,7 +540,8 @@ extension SnowWorld {
     // MARK: Finger grooves
 
     func driftUnder(_ p: Point) -> Bool {
-        surfaces.contains { surface in
+        guard layer == .snow else { return false }
+        return surfaces.contains { surface in
             guard let i = surface.geometry.bin(at: p.x), surface.geometry.exposed[i], surface.depths[i] > 1 else { return false }
             return p.y > surface.geometry.y - surface.depths[i] - 8 && p.y < surface.geometry.y + 3
         }
@@ -594,6 +621,7 @@ extension SnowWorld {
             if moved > 0.5 {
                 pointerTravel += min(moved, 200)
                 meltFrost(around: p)
+                if !leaves.isEmpty { rustleLeaves(around: p, moved: Point(p.x - old.x, p.y - old.y)) }
             }
         }
         pointer = p
@@ -615,6 +643,11 @@ extension SnowWorld {
     func updateFrost(dt: Double) {
         guard configuration.frost else {
             frostLevel = 0
+            return
+        }
+        // Frost is winter-only: outside winter it thaws away over a couple of seconds.
+        guard configuration.season == .winter else {
+            if frostLevel > 0 { frostLevel = max(0, frostLevel - dt / 2) }
             return
         }
         pointerTravel *= exp(-dt / 1.5)

@@ -29,6 +29,20 @@ struct SeasonWeatherCard: View {
             divider
             SwitchRow(title: "Новогодний режим", subtitle: "20 декабря – 10 января, салют в полночь",
                       symbol: "party.popper", isOn: $store.preferences.newYear)
+            HStack {
+                Spacer().frame(width: 28)
+                Button {
+                    store.launchSalute()
+                } label: {
+                    Label("Запустить салют", systemImage: "sparkles")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Night.accentText)
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(!store.enabled || store.isEffectivelyPaused)
+                .help("Салют на 12 секунд прямо сейчас")
+                Spacer()
+            }
+            .frame(height: 22)
             divider
             SwitchRow(title: "Погода за окном", subtitle: "Снег и ветер как на улице",
                       symbol: "cloud.sun", isOn: $store.preferences.realWeather)

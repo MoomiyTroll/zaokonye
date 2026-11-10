@@ -36,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sessionActive = true
     /// Displays and their frames the overlays were built for.
     private var screenFingerprint = ""
+    /// New Year countdown in the menu bar: a 30 s check, 1 s only around midnight of 31 December.
+    private var festiveTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -63,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         tintTimer = tint
         RunLoop.main.add(tint, forMode: .common)
+        scheduleFestiveCheck(every: 30)
         let firstLaunch = !UserDefaults.standard.bool(forKey: "Sugrob.HasLaunched")
         if firstLaunch || ProcessInfo.processInfo.arguments.contains("--show-settings") || context == nil {
             UserDefaults.standard.set(true, forKey: "Sugrob.HasLaunched")
@@ -77,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         trackerTimer?.invalidate()
         eventTimer?.invalidate()
         tintTimer?.invalidate()
+        festiveTimer?.invalidate()
         hotkeys.unregister()
         sound?.stop()
         globe?.close()
@@ -182,6 +186,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applySound()
         applyGlobe()
         refreshTint(force: false)
+    }
+
+    // MARK: New Year countdown
+
+    private func scheduleFestiveCheck(every seconds: TimeInterval) {
+        festiveTimer?.invalidate()
+        let timer = Timer(timeInterval: seconds, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.festiveTick() }
+        }
+        timer.tolerance = seconds > 1 ? 5 : 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        festiveTimer = timer
+    }
+
+    private func festiveTick() {
+        let calendar = Calendar.current
+        let c = calendar.dateComponents([.month, .day, .hour, .minute], from: Date())
+        let nearMidnight = store.preferences.newYear &&
+            ((c.month == 12 && c.day == 31 && c.hour == 23 && (c.minute ?? 0) >= 58) ||
+             (c.month == 1 && c.day == 1 && c.hour == 0 && (c.minute ?? 0) < 3))
+        let wanted: TimeInterval = nearMidnight ? 1 : 30
+        if festiveTimer?.timeInterval != wanted { scheduleFestiveCheck(every: wanted) }
+        let label = NewYearCountdown.label(for: store.holiday)
+        let title: String
+        if let label { title = " \(label)" }
+        else if store.holiday == .midnightSalute { title = " С Новым годом!" }
+        else { title = "" }
+        if let button = statusItem?.button, button.title != title {
+            button.title = title
+            button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+            statusItem?.length = title.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
+        }
     }
 
     // MARK: Photo and GIF
@@ -583,6 +619,10 @@ struct SugrobMain {
     @MainActor private static func runDiagnostics(arguments: [String]) {
         do {
             let context = try MetalContext()
+            if let i = arguments.firstIndex(of: "--festive"), arguments.indices.contains(i + 1) {
+                try FestiveDiagnostics.render(arguments: arguments, context: context, to: URL(fileURLWithPath: arguments[i + 1]))
+                return
+            }
             if arguments.contains("--bench") {
                 let data = try JSONSerialization.data(withJSONObject: Benchmark.run(arguments: arguments, context: context),
                                                       options: [.prettyPrinted, .sortedKeys])
@@ -610,6 +650,8 @@ struct SugrobMain {
                 let parts = arguments[index + 1].split(separator: ",").compactMap { Double($0) }
                 if parts.count == 2 { world.configuration.wind = Point(parts[0], parts[1]) }
             }
+            // `--season spring|summer|autumn|winter`, `--night` (fireflies in summer).
+            world.applySeasonArguments(arguments)
             world.warmStart(); world.seedSnow(depth: 15)
             let start = CFAbsoluteTimeGetCurrent()
             for _ in 0..<1200 { world.update(delta: 1.0 / 60) }
@@ -636,7 +678,7 @@ struct SugrobMain {
             if let index = arguments.firstIndex(of: "--render-preview"), arguments.indices.contains(index + 1) {
                 let scale = arguments.firstIndex(of: "--scale").flatMap { arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil } ?? 1
                 // Snowman demos show their window panes so climbing and falling read in the picture.
-                let panes = snowmanPhase == nil ? [] : world.surfaces.filter { $0.geometry.id != 0 }.map {
+                let panes = snowmanPhase == nil && !arguments.contains("--panes") ? [] : world.surfaces.filter { $0.geometry.id != 0 }.map {
                     Rect(x: $0.geometry.x, y: $0.geometry.y, width: $0.geometry.width, height: $0.geometry.height)
                 }
                 try context.renderPNG(world: world, to: URL(fileURLWithPath: arguments[index + 1]),

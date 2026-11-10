@@ -84,7 +84,7 @@ final class DesktopOverlay {
         self.screen = screen; self.settings = settings
         world = SnowWorld(width: screen.frame.width, height: screen.frame.height,
                           seed: UInt64(screen.frame.width + abs(screen.frame.minX) + 1) * 7919)
-        world.configuration = settings.configuration
+        world.configuration = settings.configuration; world.applySeason(settings.season)
         world.topInset = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
         world.icicleFreeSurfaceIDs = snapshot.dockWindowIDs
         geometry = WindowTracker.surfaces(for: screen, snapshot: snapshot)
@@ -111,6 +111,10 @@ final class DesktopOverlay {
         renderer.beforeFrame = { [weak self] in self?.prepareFrame() }
         renderer.adaptivePacing = true
         renderer.interacting = { [weak self] in self?.isInteracting ?? false }
+        // Garlands on window edges and the New Year salute (GarlandPass.swift).
+        let festive: () -> FestiveConfig = { [weak settings] in settings?.festiveConfig ?? FestiveConfig() }
+        renderer.frame.passes.append(GarlandPass(config: festive))
+        renderer.frame.passes.append(SalutePass(config: festive))
         // Screens asleep, screen saver, another fullscreen space: nothing visible, nothing drawn.
         occlusionObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
                                                                    object: window, queue: .main) { [weak self] _ in
@@ -141,7 +145,7 @@ final class DesktopOverlay {
     }
 
     func applySettings(sleeping: Bool) {
-        world.configuration = settings.configuration
+        world.configuration = settings.configuration; world.applySeason(settings.season)
         renderer.opacity = settings.preferences.opacity
         refreshPacing(now: CACurrentMediaTime())
         renderer.resetClock()
@@ -221,6 +225,7 @@ final class DesktopOverlay {
             lastIdleCheck = now
             world.setInputIdle(seconds: Self.secondsSinceInput(), sinceKeyOrClick: Self.secondsSinceKeyOrClick())
             refreshPacing(now: now)
+            world.applySeason(settings.season)   // «Авто» follows the calendar; fireflies follow the night
         }
         // A mouse-up lost to Mission Control or a gesture would leave the overlay holding the mouse.
         if world.draggingID != nil || world.carving || world.holdingSnowman, !pressed {

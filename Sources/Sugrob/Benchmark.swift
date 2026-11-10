@@ -8,6 +8,7 @@ import SnowCore
 /// Options: `--snowfall light|steady|blizzard`, `--size 2560x1440` (points), `--scale 2`, `--fps 60`,
 /// `--wind x,y`, `--idle` (no frames at all: the paused overlay), `--paced` (frames at the rate the overlay's
 /// adaptive pacing picks: 30 fps for calm snowfall, the display rate while something moves fast),
+/// `--season spring|summer|autumn|winter`, `--night`,
 /// `--tracker` (also time one WindowServer window-list read, as the window tracker does).
 /// The numbers cover this process only; WindowServer's compositing of the overlay window is not included.
 @MainActor
@@ -27,6 +28,7 @@ enum Benchmark {
             let parts = raw.split(separator: ",").compactMap { Double($0) }
             if parts.count == 2 { world.configuration.wind = Point(parts[0], parts[1]) }
         }
+        world.applySeasonArguments(arguments)
         // A typical desktop: a few overlapping windows and a Dock.
         let sx = width / 1440, sy = height / 900
         let windows = [
@@ -109,6 +111,8 @@ enum Benchmark {
             "seconds": wall, "fps": frames > 0 ? Double(frames) / wall : 0, "frames": frames,
             "pixels": "\(Int(width) * scale)x\(Int(height) * scale)",
             "snowfall": world.configuration.snowfall.rawValue,
+            "season": world.configuration.season.rawValue + (world.configuration.night ? " night" : ""),
+            "seasonParticles": world.particles.filter { $0.kind != .snow }.count + world.leaves.count + world.fireflies.count,
             "cpuPercentOfOneCore": cpu / wall * 100,
             "cpuMsPerFrame": frames > 0 ? frameCPU / Double(frames) * 1000 : 0,
             "gpuMsPerFrame": gpu.count > 0 ? gpu.total / Double(gpu.count) * 1000 : 0,

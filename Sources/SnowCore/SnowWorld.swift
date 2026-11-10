@@ -47,6 +47,11 @@ public struct SnowConfiguration: Sendable {
     public var frost = true
     /// The snowman is alive: walks, hops, climbs onto windows, can be knocked off and reassembles.
     public var livingSnowman = true
+    /// What falls and what settles: snow (winter), sakura petals, warm rain, maple leaves. Icicles, frost
+    /// and snowmen are winter-only.
+    public var season: SnowSeason = .winter
+    /// Local night (20:00–06:00): fireflies come out in summer.
+    public var night = false
     public init() {}
 }
 
@@ -58,6 +63,13 @@ public struct SnowParticle: Sendable {
     public var phase: Double
     public var debris: Bool
     public var lifetime: Double
+    /// Snow (flakes and debris puffs) or a seasonal kind: a flying petal, leaf or rain splash droplet.
+    public var kind: ParticleKind = .snow
+    /// Rotation in radians (petals and leaves).
+    public var angle: Double = 0
+    var spin: Double = 0
+    /// Seconds before a lifted leaf may settle again (infinite while it blows away).
+    var settleDelay: Double = 0
 }
 
 public struct SnowSurface: Sendable {
@@ -189,6 +201,28 @@ public final class SnowWorld {
     static let retiredLifetime = 30.0 * 60
     static let retiredLimit = 64
     let fieldSeed: UInt32
+    // Seasons (SnowWorld+Seasons.swift).
+    /// What the drift heightmap holds: snow, or a thin layer of sakura petals.
+    public internal(set) var layer: SnowLayer = .snow
+    /// Autumn leaves lying one by one on window tops.
+    public internal(set) var leaves: [SettledLeaf] = []
+    /// Summer-night fireflies.
+    public internal(set) var fireflies: [Firefly] = []
+    /// 0 … 1: the GPU field of a new season fades in after a switch.
+    public internal(set) var seasonFade = 1.0
+    /// 0 … 1: snowmen and snowballs melting away outside winter.
+    public internal(set) var snowmanMelt = 0.0
+    /// Seasonal interaction (petals blown, leaves rustled) wants display-rate frames until then.
+    public internal(set) var seasonalFastUntil = -Double.infinity
+    var appliedSeason: SnowSeason = .winter
+    var layerClearing = false
+    var layerCheckTimer = 0.0
+    var seasonRandom: RandomSource
+    var splashBudget = 0.0
+    var leafBudget = 0.0
+    var faceDropTimer = 1.0
+    var petalShedTimer = 0.0
+    var seasonDropTimer = 0.0
     var shelterSlant = 0.0
     var accumulationTimer = 0.0
     var settleTimer = 0.0
@@ -213,12 +247,19 @@ public final class SnowWorld {
         self.width = max(1, width); self.height = max(1, height)
         random = RandomSource(state: seed == 0 ? 1 : seed)
         winterRandom = RandomSource(state: (seed ^ 0x49434943) | 1)
+        seasonRandom = RandomSource(state: (seed ^ 0x5345_4153_4F4E) | 1)
         frostSeed = (seed &* 0x9E37_79B9) ^ 0x46524F5354
         chunkSystem = SnowChunkSystem(seed: seed ^ 0x534E4F574348554E)
         fieldSeed = UInt32(truncatingIfNeeded: seed ^ (seed >> 32))
     }
 
     public func warmStart() {
+        guard configuration.season == .winter else {
+            if configuration.season == .autumn {
+                for _ in 0..<8 { spawnFallingLeaves(dt: 3); if let k = particles.indices.last { particles[k].position.y = random.value(0, height * 0.8) } }
+            }
+            return
+        }
         let count = Int(min(500, width * height / 7000) * configuration.quality)
         for _ in 0..<count { spawn(scattered: true) }
     }
@@ -297,11 +338,13 @@ public final class SnowWorld {
     }
 
     public func seedSnow(depth: Double = 10) {
+        guard seedSeason(depth: depth) else { return }
+        let depth = layer == .petals ? min(depth, Self.petalLayerDepth * 0.92) : depth
         for s in surfaces.indices {
             for i in surfaces[s].depths.indices {
                 let wave = 0.72 + 0.18 * sin(Double(i) * 0.14) + 0.1 * cos(Double(i) * 0.37)
                 let headroom = topInset > 0 ? max(0, surfaces[s].geometry.y - topInset - 2) : .infinity
-                surfaces[s].depths[i] = surfaces[s].geometry.exposed[i] ? min(configuration.maxDepth, headroom, depth * wave) : 0
+                surfaces[s].depths[i] = surfaces[s].geometry.exposed[i] ? min(layerMaxDepth, headroom, depth * wave) : 0
             }
         }
     }
@@ -318,6 +361,7 @@ public final class SnowWorld {
         chunkSystem.clear()
         particles.removeAll(where: \.debris)
         icicles.removeAll(); fallingIcicles.removeAll(); shards.removeAll(); drops.removeAll(); splats.removeAll()
+        leaves.removeAll(); snowmanMelt = 0; layerClearing = false
     }
 
     public func update(delta: Double) {
@@ -325,8 +369,11 @@ public final class SnowWorld {
         let dt = min(delta, 1.0 / 25)
         elapsed += dt; step += 1
         updateField(dt: dt)
+        updateSeason(dt: dt)
+        let winter = configuration.season == .winter
         let area = min(3.5, max(0.22, width * height / 1_250_000))
-        birthBudget += configuration.snowfall.birthRate * area * configuration.quality * dt
+        // Simulated flakes (the ones that land and react to the mitten) only fall in winter.
+        birthBudget += winter ? configuration.snowfall.birthRate * area * configuration.quality * dt : 0
         let births = Int(birthBudget)
         birthBudget -= Double(births)
         let limit = Int(1200 * configuration.quality)
@@ -334,10 +381,15 @@ public final class SnowWorld {
 
         // In-place compaction: no per-frame allocation.
         let windX = effectiveWind.x * 160
+        let settles = snowSettles
         var kept = 0
         for index in particles.indices {
             var particle = particles[index]
             let before = particle.position
+            if particle.kind != .snow {
+                if stepSeasonal(&particle, from: before, dt: dt, windX: windX) { particles[kept] = particle; kept += 1 }
+                continue
+            }
             if particle.debris {
                 particle.velocity.y += 220 * dt
                 particle.lifetime -= dt
@@ -350,7 +402,12 @@ public final class SnowWorld {
                 particle.position.y += max(10, particle.velocity.y * configuration.snowfall.speed + configuration.wind.y * 45) * dt
                 if particle.position.x < -12 { particle.position.x = width + 10 }
                 if particle.position.x > width + 12 { particle.position.x = -10 }
-                if configuration.accumulation, deposit(from: before, particle: particle) { continue }
+                // Flakes still in the air when winter ends fade out (their lifetime is cut on the switch).
+                if particle.lifetime < 100 {
+                    particle.lifetime -= dt
+                    particle.opacity = min(particle.opacity, max(0, particle.lifetime))
+                }
+                if settles, deposit(from: before, particle: particle) { continue }
             }
             if particle.position.y < height + 20, particle.lifetime > 0 { particles[kept] = particle; kept += 1 }
         }
@@ -370,12 +427,13 @@ public final class SnowWorld {
             if abs(shelterSlant - max(-3, min(3, effectiveWind.x * 160 / max(20, 60 * fieldFallRate)))) > 0.15 { updateExposure() }
             if configuration.accumulation { accumulate(dt: span) }
             updateThaw(dt: span)
+            updateSeasonBatch(dt: span)
         }
         updateBalls(dt: dt)
         let impacts = chunkSystem.update(delta: dt, surfaces: surfaces, width: width, height: height, wind: configuration.wind)
         for impact in impacts {
             emit(.chunkLanded(at: impact.position, size: impact.area))
-            if configuration.accumulation { depositChunk(impact) }
+            if snowSettles { depositChunk(impact) }
             for _ in 0..<min(4, max(1, Int(impact.area / 40))) { burst(at: impact.position) }
         }
         updateIcicles(dt: dt)
@@ -384,6 +442,7 @@ public final class SnowWorld {
         updateSplats(dt: dt)
         updateFrost(dt: dt)
         updateSnowmen(dt: dt)
+        updateSeasonalLife(dt: dt)
     }
 
     public func brush(at p: Point, tool: SnowTool, velocity: Point = Point()) {
@@ -391,6 +450,7 @@ public final class SnowWorld {
         let radius = tool == .shovel ? 85.0 : 29.0
         var dust: [Point] = []
         var scraped = 0.0
+        let petals = layer == .petals
         for s in surfaces.indices {
             let geometry = surfaces[s].geometry
             guard abs(p.y - geometry.y) < radius + configuration.maxDepth else { continue }
@@ -410,9 +470,15 @@ public final class SnowWorld {
                     if dust.count < 8, removed > 0.3, i % 4 == 0 { dust.append(top) }
                 }
             }
-            chunkSystem.detach(removedSamples, surfaceID: geometry.id, cursor: p, velocity: velocity, tool: tool)
+            // Petals don't break off in slabs: they fly up (below).
+            if !petals { chunkSystem.detach(removedSamples, surfaceID: geometry.id, cursor: p, velocity: velocity, tool: tool) }
         }
         if scraped > 0 { markDisturbed() }
+        if petals {
+            scatterPetals(from: dust, removed: scraped, cursor: p, velocity: velocity)
+            if tool == .mitten { pointerPush = 1 }
+            return
+        }
         for point in dust { burst(at: point) }
         // One scrape event per brush stroke step: summed removed depth, 0 … 40 for the sound engine.
         if scraped > 1.5 { emit(.scraped(at: p, amount: min(40, scraped))) }
@@ -438,6 +504,8 @@ public final class SnowWorld {
         }
         guard grabbing else { return false }
         if tool == .snowball, balls.contains(where: { $0.position.distance(to: p) < $0.radius + 5 }) { return true }
+        // Petals can't be rolled or carved: clicks pass through to the window.
+        guard layer == .snow else { return false }
         return surfaces.contains { surface in
             guard let i = surface.geometry.bin(at: p.x), surface.geometry.exposed[i], surface.depths[i] > 1 else { return false }
             return p.y > surface.geometry.y - surface.depths[i] - 8 && p.y < surface.geometry.y + 3
@@ -448,7 +516,7 @@ public final class SnowWorld {
         if let ball = balls.reversed().first(where: { $0.position.distance(to: p) <= $0.radius + 5 }) {
             draggingID = ball.id
             dragOffset = Point(ball.position.x - p.x, ball.position.y - p.y)
-        } else if let surface = surfaces.first(where: {
+        } else if layer == .snow, configuration.season == .winter, let surface = surfaces.first(where: {
             guard let i = $0.geometry.bin(at: p.x) else { return false }
             return $0.geometry.exposed[i] && $0.depths[i] > 1 && abs(p.y - $0.geometry.y) < $0.depths[i] + 12
         }) {
@@ -602,7 +670,7 @@ public final class SnowWorld {
     func capacity(id: UInt32, bin: Int) -> Double {
         let phase = Double(id % 97) * 0.065
         let variation = 0.78 + 0.12 * sin(Double(bin) * 0.16 + phase) + 0.08 * cos(Double(bin) * 0.43 + phase * 0.6)
-        let full = configuration.maxDepth * variation
+        let full = layerMaxDepth * variation
         // A maximised window's drift must not grow into the menu bar.
         if topInset > 0, let s = surfaceIndex(id) { return max(0, min(full, surfaces[s].geometry.y - topInset - 2)) }
         return full

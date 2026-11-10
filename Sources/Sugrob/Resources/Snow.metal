@@ -4,7 +4,8 @@ using namespace metal;
 // Styles (style.x), see SnowStyle in SnowMesh.swift:
 // 0 flake, 1 snowball, 2 flat, 3 crystal, 4 drift/chunk, 5 contact shadow, 6 coal, 7 carrot, 8 scarf,
 // 9 icicle, 10 ice shard, 11 water drop, 12 snowball splat, 13 frost fern stroke, 14 frost haze,
-// 15 twig (snowman arm), 16 knitted beanie / pompom, 17 glowing bulb / spark (garlands, salute).
+// 15 twig (snowman arm), 16 knitted beanie / pompom, 17 glowing bulb / spark (garlands, salute),
+// seasons: 18 sakura petal, 19 autumn leaf, 20 rain streak, 21 splash droplet, 22 firefly, 23 petal bed.
 // Output is premultiplied alpha. Fragment buffers: 0 time (float), 1 wallpaper tint (float4, rgb used;
 // 1,1,1 = none), 2 FrameUniforms (frost reveal).
 //
@@ -119,14 +120,31 @@ static float fieldUnit(uint index, uint slot, uint seed) {
     return float(fieldHash(index * 8u + slot + seed * 0x9E3779B9u) >> 8) * (1.0 / 16777216.0);
 }
 
-// Material for an airborne particle kind. 0 snow (flake, or crystal for some mid-sized ones), 1 debris.
-// Seasonal kinds (2 petal, 3 raindrop, 4 firefly, 5 leaf) are reserved and fall back to snow until they
-// get their own styles. Returns (style, param) and scales the quad's half size.
+// Autumn leaf shape by seed: maple or oak. Mirrors SnowMesh.leafAspect.
+static bool leafIsMaple(float seed) { return fract(seed * 7.3) < 0.62; }
+
+// Sway of a field kind relative to snow. Mirrors ParticleKind.fieldSway in SnowCore.
+static float kindSway(uint kind) {
+    return kind == 2u ? 2.4 : (kind == 3u ? 0.06 : (kind == 5u ? 3.0 : 1.0));
+}
+
+// Material for an airborne particle kind. 0 snow (flake, or crystal for some mid-sized ones), 1 debris,
+// 2 petal, 3 raindrop, 5 leaf (4 firefly is simulated on the CPU and falls back to snow here).
+// Returns (style, param) and scales the quad's half size.
 static float2 particleStyle(uint kind, float radius, float depth, float pick, float rotation, thread float &halfSize) {
     switch (kind) {
     case 1u:
         halfSize = radius;
         return float2(0, 0);
+    case 2u:
+        halfSize = min(radius * 2.5, 10.0);
+        return float2(18, 0);
+    case 3u:
+        halfSize = radius;
+        return float2(20, depth);
+    case 5u:
+        halfSize = min(radius * 3.1, 17.0);
+        return float2(19, 0);
     default:
         if (radius > 2.4 && radius < 4.2 && pick < 0.45) {
             halfSize = radius * 1.3 * 1.35;
@@ -151,7 +169,7 @@ vertex Raster fieldVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float speed = (22 + 30 * fieldUnit(index, 1, seed) + radius * 8) * parallax;
     float fallSpeed = max(1.0, rint(speed * P / spanY)) * spanY / P;
     float response = rint((0.4 + 0.8 * depth) * 64) / 64;
-    float amplitude = (6 + radius * 4) * (0.6 + 0.8 * fieldUnit(index, 2, seed));
+    float amplitude = (6 + radius * 4) * (0.6 + 0.8 * fieldUnit(index, 2, seed)) * kindSway(f.kind);
     float step = 6.2831853 / TP;
     float frequency = max(1.0, rint((0.5 + 0.6 * fieldUnit(index, 3, seed)) / step)) * step;
     float phase = fieldUnit(index, 4, seed) * 6.2831853;
@@ -166,6 +184,8 @@ vertex Raster fieldVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float u7 = fieldUnit(index, 7, seed);
     float opacity = (0.28 + 0.62 * depth) * (0.75 + 0.25 * u7);
     if (depth > 0.92) opacity *= 0.45;
+    // Petals and leaves are solid things: far ones only a little dimmer, near ones half out of focus.
+    if (f.kind == 2u || f.kind == 5u) opacity = (0.55 + 0.45 * depth) * (0.85 + 0.15 * u7) * (depth > 0.92 ? 0.7 : 1.0);
 
     // The mitten parts the snow around the cursor; nearer flakes give way more.
     float2 position = float2(x, y);
@@ -190,9 +210,29 @@ vertex Raster fieldVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
 
     float halfSize;
     float2 style = particleStyle(f.kind, radius * f.sizeScale, depth, fract(u7 * 7.0), phase + t * (0.2 + u7 * 0.5), halfSize);
-    if (style.x > 2.5) { along = float2(1, 0) * 1.0; across = float2(0, 1); }
+    float2 uAxis = across * halfSize, vAxis = along * halfSize;
+    if (style.x > 2.5 && style.x < 3.5) { uAxis = float2(halfSize, 0); vAxis = float2(0, halfSize); }
+    if (f.kind == 2u || f.kind == 5u) {
+        // Petals and leaves spin slowly and tumble: the box narrows across as they turn edge-on and shows
+        // the back past 90°. Rates are quantised to the clock period like the sway.
+        bool leaf = f.kind == 5u;
+        float k1 = fract(u7 * 31.7), k2 = fract(u7 * 57.3), pick = fract(u7 * 13.7);
+        float spin = rint((leaf ? 0.2 + 0.7 * k1 : 0.3 + 1.1 * k1) / step) * step * (k2 < 0.5 ? -1.0 : 1.0);
+        float flipRate = rint((leaf ? 0.7 + 1.4 * k2 : 1.2 + 2.6 * k2) / step) * step;
+        float angle = phase * 3.0 + t * spin + sway * (leaf ? 0.6 : 0.35);
+        float c = cos(t * flipRate + phase * 2.0);
+        float aspect = leaf ? (leafIsMaple(pick) ? 0.92 : 0.56) : 0.62;
+        float2 dir = float2(cos(angle), sin(angle));
+        uAxis = dir * halfSize;
+        vAxis = float2(-dir.y, dir.x) * halfSize * aspect * max(0.13, abs(c));
+        style.y = pick + (c < 0 ? 2.0 : 0.0);
+    } else if (f.kind == 3u) {
+        // Rain: a thin streak along the motion, longer for near, fast drops.
+        uAxis = across * (0.45 + 0.55 * depth);
+        vAxis = axis * (3.0 + v * 0.03 * (0.5 + 0.5 * depth));
+    }
     float2 uv = stripCorner(vid);
-    float2 p = position + (across * uv.x + along * uv.y) * halfSize;
+    float2 p = position + uAxis * uv.x + vAxis * uv.y;
     Raster out;
     out.position = clipPosition(p, f.viewport);
     out.uv = uv;
@@ -638,9 +678,199 @@ static float4 glowBulb(Raster in) {
     float halo = exp(-pow(r / max(core * 2.2, 0.1), 2.0)) * (1 - smoothstep(0.7, 1.0, r));
     float level = saturate(in.color.a);
     float3 hot = mix(in.color.rgb, float3(1.0), 0.55 * body);
-    float3 light = hot * (body * 1.1 + halo * 0.55) * level;
+    float3 light = hot * (body * 1.1 + halo * 0.85) * level;
     float alpha = (body * 0.85 + halo * 0.08) * level;
     return float4(light, alpha);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Seasons: 18 sakura petal, 19 autumn leaf, 20 rain streak, 21 splash droplet, 22 firefly, 23 petal bed.
+// Seasonal sprites keep their own colours (no wallpaper tint). Petals and leaves are drawn in a box:
+// uv = −1…1, u along the length, v across; the box narrows across while they tumble edge-on.
+
+static float3 petalColor(float seed) {
+    float k = fract(seed * 5.31);
+    return k < 0.4 ? float3(1.0, 0.80, 0.86) : (k < 0.75 ? float3(0.99, 0.70, 0.80) : float3(1.0, 0.90, 0.93));
+}
+
+// Sakura petal: rounded blade narrowing into a short claw at u = −1, a small V notch at the tip (u = 1),
+// fine veins fanning from the claw, translucent body with a deeper rim.
+static float4 sakura(float2 uv, float seed, float back, float alpha, bool detail = true) {
+    float u = uv.x, v = uv.y;
+    float narrow = mix(0.3, 1.0, smoothstep(-0.95, 0.15, u));
+    float2 q = float2((u - 0.1) / 0.9, v / narrow);
+    float d = length(q);
+    float aa = max(fwidth(d), 0.02);
+    float body = 1 - smoothstep(1 - aa, 1 + aa, d);
+    float notch = (u - 0.8) - abs(v) * 1.2;
+    float naa = max(fwidth(notch), 0.02);
+    body *= 1 - smoothstep(-naa, naa, notch);
+    if (body <= 0.001) return float4(0);
+    float3 base = petalColor(seed);
+    float3 deep = base * float3(0.93, 0.64, 0.77);
+    float3 color = mix(deep, base, smoothstep(-0.95, 0.05, u));
+    color = mix(color, float3(1.0, 0.975, 0.98), smoothstep(0.3, 1.0, u) * 0.5);
+    if (detail) {
+        float fan = atan2(v * narrow, u + 0.98);
+        float vein = pow(abs(cos(fan * 11.0 + seed * 6.0)), 26.0) * smoothstep(-0.75, -0.1, u) * (1 - smoothstep(0.5, 0.95, u));
+        color *= 1 - 0.1 * vein;
+    }
+    float rim = smoothstep(0.7, 1.0, d);
+    color = mix(color, base * float3(0.88, 0.6, 0.72), rim * 0.4);
+    float sheen = exp(-pow((v + 0.35) / 0.3, 2.0)) * smoothstep(-0.6, 0.4, u) * (1 - back);
+    color += sheen * 0.08;
+    color = mix(color, float3(0.98, 0.9, 0.93), back * 0.3);
+    return premul(min(color, float3(1.0)), body * (0.8 + 0.18 * rim) * alpha);
+}
+
+static float3 leafColor(float seed) {
+    float k = fract(seed * 3.71);
+    if (k < 0.3) return float3(0.93, 0.45, 0.14);
+    if (k < 0.55) return float3(0.85, 0.22, 0.12);
+    if (k < 0.8) return float3(0.95, 0.70, 0.20);
+    return float3(0.62, 0.30, 0.12);
+}
+
+// Maple (five toothed, pointed lobes) or oak (rounded lobes with deep sinuses), stem at u = −1.
+static float4 autumnLeaf(float2 uv, float seed, float back, float alpha) {
+    float u = uv.x, v = uv.y;
+    float d, vein, stem;
+    if (leafIsMaple(seed)) {
+        float2 q = float2(u + 0.25, v);
+        float r = length(q);
+        float th = atan2(q.y, q.x);
+        float c5 = abs(cos(th * 2.5));
+        float reach = mix(0.62, 1.12, smoothstep(-0.9, 1.0, cos(th)));
+        // Broad lobes with sharp sinuses, pointed tips and small teeth.
+        float R = 0.46 + (reach - 0.46) * pow(c5, 1.1) * 0.88 + (reach - 0.46) * 0.22 * pow(c5, 14.0);
+        R *= 1 + 0.06 * pow(abs(sin(th * 21.0 + seed * 3.0)), 4.0) * smoothstep(0.2, 0.7, c5);
+        d = (r - R) * 0.8;
+        float nearest = rint(th / 1.2566) * 1.2566;
+        float dv = abs(sin(th - nearest)) * r;
+        vein = exp(-pow(dv / (0.03 * (1.2 - r)), 2.0)) * (1 - smoothstep(R * 0.7, R, r));
+        stem = (u < -0.2 && u > -1.0) ? 1 - smoothstep(0.022, 0.05, abs(v + (u + 0.2) * 0.06)) : 0.0;
+    } else {
+        float s = saturate((u + 0.8) / 1.78);
+        float envelope = sin(3.14159 * pow(s, 0.85));
+        float lobes = 0.6 + 0.4 * pow(abs(sin(s * 3.14159 * 3.5 + 0.35)), 0.6);
+        float w = 0.98 * envelope * lobes;
+        d = (u < -0.8 || u > 0.98) ? 0.3 : (abs(v) - w) * 0.6;
+        float rib = exp(-pow(v / 0.04, 2.0)) * step(-0.8, u);
+        float lateral = abs(fract(s * 3.5 - abs(v) * 0.85 + 0.15) - 0.5);
+        float side = exp(-pow(lateral / 0.045, 2.0)) * step(abs(v), w * 0.85) * step(0.06, abs(v));
+        vein = max(rib, side * 0.7);
+        stem = (u < -0.7) ? 1 - smoothstep(0.03, 0.06, abs(v)) : 0.0;
+    }
+    float aa = max(fwidth(d), 0.012);
+    float blade = 1 - smoothstep(-aa, aa, d);
+    float cover = max(blade, stem);
+    if (cover <= 0.001) return float4(0);
+    float3 base = leafColor(seed);
+    float3 second = leafColor(seed + 0.37);
+    float n = valueNoise(uv * 3.0 + seed * 41.0);
+    float3 color = mix(base, second, smoothstep(0.5, 0.9, n) * 0.45);
+    // Warm, lighter heart; edges dried darker and redder; a few brown spots.
+    float edge = smoothstep(-0.3, 0.0, d);
+    color = mix(color * float3(1.1, 1.06, 0.9), color * float3(0.72, 0.52, 0.42), edge);
+    float spots = smoothstep(0.76, 0.86, valueNoise(uv * 6.5 + seed * 13.0));
+    color = mix(color, float3(0.34, 0.19, 0.09), spots * 0.45);
+    color = back > 0.5 ? color * (1 - 0.18 * vein) : mix(color, min(color * 1.3 + 0.07, float3(1.0)), vein * 0.6);
+    color *= 0.88 + 0.2 * saturate(0.5 - v * 0.3 + u * 0.12);
+    color = mix(color, color * 0.5, smoothstep(-aa * 3.0, 0.0, d) * blade * 0.55);
+    color = mix(color, dot(color, float3(0.333)) * float3(1.05, 0.95, 0.8), back * 0.35) * mix(1.0, 0.86, back);
+    color = mix(color, float3(0.40, 0.25, 0.12), stem * (1 - blade));
+    return premul(saturate(color), cover * 0.97 * alpha);
+}
+
+// Rain streak: a thin silvery line, bright core towards the head, fading tail.
+static float4 rainStreak(Raster in) {
+    float across = abs(in.uv.x), along = in.uv.y;
+    float aa = max(fwidth(in.uv.x), 0.05);
+    float line = 1 - smoothstep(0.6 - aa, 0.6 + aa, across);
+    float body = smoothstep(-1.0, 0.25, along) * (1 - smoothstep(0.8, 1.0, along));
+    float core = exp(-across * across * 7.0);
+    float3 color = mix(float3(0.56, 0.64, 0.75), float3(0.94, 0.97, 1.0), core * smoothstep(-0.3, 0.9, along));
+    return premul(color, line * body * (0.45 + 0.55 * core) * in.color.a);
+}
+
+static float4 splashDrop(Raster in) {
+    float r = length(in.uv);
+    float cover = discCoverage(r);
+    float rim = smoothstep(0.35, 1.0, r);
+    float2 hp = in.uv - float2(-0.3, -0.35);
+    float spec = exp(-dot(hp, hp) / 0.08);
+    float3 color = mix(float3(0.84, 0.91, 0.99), float3(0.32, 0.42, 0.55), rim * 0.5);
+    color = mix(color, float3(1.0), spec);
+    return premul(color, cover * (0.5 + 0.3 * rim + 0.4 * spec) * in.color.a);
+}
+
+// Firefly: hot pinpoint, warm inner glow and a wide faint halo; adds light like the garland bulbs.
+static float4 firefly(Raster in) {
+    float r = length(in.uv);
+    if (r >= 1.0) return float4(0);
+    float3 col = fract(in.style.y * 3.1) < 0.5 ? float3(0.85, 1.0, 0.45) : float3(1.0, 0.9, 0.4);
+    float level = saturate(in.color.a);
+    float core = exp(-pow(r / 0.08, 2.0));
+    float inner = exp(-pow(r / 0.24, 2.0));
+    float halo = exp(-pow(r / 0.6, 2.0)) * (1 - smoothstep(0.75, 1.0, r));
+    float3 light = (mix(col, float3(1.0), 0.65) * core * 1.4 + col * inner * 0.75 + col * halo * 0.45) * level;
+    float alpha = (core * 0.95 + inner * 0.2 + halo * 0.05) * level;
+    return float4(light, alpha);
+}
+
+// Fallen petals on a window top: overlapping petals lying in the thin layer (uv as for drifts:
+// x = points below the crest, y = points below the edge; style.y = position along the edge).
+static float4 petalBed(Raster in) {
+    float d = in.uv.x, w = in.uv.y;
+    float x = in.style.y;
+    float thickness = max(d - w, 0.0);
+    float4 acc = float4(0);
+    const float cell = 4.2;
+    float id0 = floor(x / cell);
+    // A petal (half length < cell) never reaches past the neighbouring cells.
+    for (int k = -1; k <= 1; k++) {
+        float id = id0 + float(k);
+        for (int j = 0; j < 3; j++) {
+            float fj = float(j);
+            float h = hash1(id * 3.17 + fj * 19.3);
+            float h2 = hash1(id * 7.31 + fj * 5.7 + 2.0);
+            float h3 = hash1(id * 1.93 + fj * 11.1 + 7.0);
+            float t0 = 0.15 + h3 * 0.6 + fj * 0.75;
+            float present = smoothstep(t0, t0 + 0.45, thickness);
+            if (present <= 0.0) continue;
+            float L = 2.5 + 1.4 * h3;
+            float cx = (id + h) * cell;
+            float cy = -thickness * (0.3 + 0.6 * h2) - 0.3;
+            float angle = (h2 - 0.5) * 1.1 + (h > 0.5 ? 3.14159 : 0.0);
+            float2 rel = float2(x - cx, w - cy);
+            float ca = cos(angle), sa = sin(angle);
+            float2 local = float2(ca * rel.x + sa * rel.y, -sa * rel.x + ca * rel.y);
+            float2 box = local / float2(L, L * 0.62 * (0.55 + 0.45 * h2));
+            if (max(abs(box.x), abs(box.y)) > 1.05) continue;
+            // Petals a few points long: veins would be sub-pixel, so they are skipped here.
+            float4 c = sakura(box, h + h2 * 0.5, step(0.62, h3), present, false);
+            // Petals underneath sit in the shade of the ones above.
+            c.rgb *= 0.86 + 0.14 * fj / 2.0;
+            acc = over(c, acc);
+        }
+    }
+    acc *= 1 - smoothstep(0.3, 1.0, w);
+    float contact = in.color.g * 0.16 * smoothstep(-0.3, 0.6, w) * (1 - smoothstep(0.0, 3.5, w)) * smoothstep(0.3, 2.0, thickness);
+    acc = over(acc, premul(kShadowInk, contact));
+    return acc * in.color.a;
+}
+
+static float4 seasonal(Raster in) {
+    float style = in.style.x;
+    float back = in.style.y >= 1.5 ? 1.0 : 0.0;
+    float seed = in.style.y - back * 2.0;
+    // Veins only where the petal covers enough pixels to show them.
+    if (style < 18.5) return sakura(in.uv, seed, back, in.color.a, fwidth(in.uv.x) < 0.12);
+    if (style < 19.5) return autumnLeaf(in.uv, seed, back, in.color.a);
+    if (style < 20.5) return rainStreak(in);
+    if (style < 21.5) return splashDrop(in);
+    if (style < 22.5) return firefly(in);
+    return petalBed(in);
 }
 
 // Wallpaper tint: shadows and mid-tones pick up the colour of the desktop, highlights stay white.
@@ -672,7 +902,8 @@ static float4 shade(Raster in, float time, constant FrameUniforms &frame) {
     if (style < 14.5) return frostHaze(in, in.position, frame);
     if (style < 15.5) return twig(in);
     if (style < 16.5) return beanie(in);
-    return glowBulb(in);
+    if (style < 17.5) return glowBulb(in);
+    return seasonal(in);
 }
 
 fragment float4 snowFragment(Raster in [[stage_in]], constant float &time [[buffer(0)]],

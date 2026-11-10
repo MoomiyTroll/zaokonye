@@ -41,7 +41,7 @@ func expectNil<T>(_ value: T?, file: StaticString = #filePath, line: UInt = #lin
 @main
 enum SnowCoreChecks {
     static func main() {
-        let geometry = GeometryTests(), physics = SnowPhysicsTests(), winter = WinterTests(), snowman = SnowmanTests(), field = FieldTests()
+        let geometry = GeometryTests(), physics = SnowPhysicsTests(), winter = WinterTests(), snowman = SnowmanTests(), field = FieldTests(), seasons = SeasonTests()
         let checks: [(String, () -> Void)] = [
             ("Desktop Dock backdrop with three window sizes", geometry.testDesktopDockBackdropDoesNotHideOrdinaryWindows),
             ("Visible Dock and fullscreen apps", geometry.testVisibleDockAndFullscreenApplicationRemainSurfaces),
@@ -93,7 +93,12 @@ enum SnowCoreChecks {
             ("Menu bar inset caps drifts and clicks", field.testMenuBarInsetCapsDriftsAndClicks),
             ("Drift returns with its window", field.testDriftComesBackWithItsWindow),
             ("No icicles on the Dock", field.testNoIciclesOnTheDock),
-            ("Snowman stays under the ceiling", field.testSnowmanStaysUnderTheCeiling)
+            ("Snowman stays under the ceiling", field.testSnowmanStaysUnderTheCeiling),
+            ("Season switch clears incompatible layers smoothly", seasons.testSeasonSwitchClearsIncompatibleLayers),
+            ("Summer rain accumulates nothing", seasons.testSummerAccumulatesNothing),
+            ("Leaves: at most 40 per window, rustle away", seasons.testLeavesStayBoundedAndRustleAway),
+            ("Fireflies: bounded, summer nights only, avoid the cursor", seasons.testFirefliesBoundedAndOnlyOnSummerNights),
+            ("Icicles, frost and snowmen are winter-only", seasons.testWinterOnlyFeaturesStopOutsideWinter)
         ]
         let start = Date()
         for (name, body) in checks {

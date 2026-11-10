@@ -63,6 +63,8 @@ public struct WaterDrop: Sendable {
     var stuck: Double
     var hang: Double
     var sourceSurfaceID: UInt32
+    /// A summer rain drop running down the window face (at `offset.x`) instead of a side edge.
+    var onFace = false
     public var opacity: Double { min(1, max(0, lifetime) / 0.4) }
     /// Visible streak length: drops stretch with speed.
     public var streak: Double { radius * 2 + min(16, hypot(velocity.x, velocity.y) * 0.035) }

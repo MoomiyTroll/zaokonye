@@ -115,6 +115,34 @@ final class SettingsStore: ObservableObject {
 
     private struct WeatherSwitch: Equatable { var on: Bool; var place: WeatherPlace? }
 
+    private var festiveCache: (time: TimeInterval, value: FestiveConfig)?
+    /// «Салют» pressed: a short show starts on every screen within this window.
+    private var saluteRequestedUntil: TimeInterval = 0
+
+    /// Starts a 12-second salute right now, any day of the year.
+    func launchSalute() {
+        saluteRequestedUntil = Date().timeIntervalSinceReferenceDate + 1.5
+        festiveCache = nil
+    }
+
+    /// Garland/salute settings for the render passes; the calendar part is recomputed at most once a second.
+    var festiveConfig: FestiveConfig {
+        let now = Date().timeIntervalSinceReferenceDate
+        if let cache = festiveCache, now - cache.time < 1 {
+            var value = cache.value
+            value.garlands = preferences.garlands
+            value.brightness = preferences.garlandBrightness
+            return value
+        }
+        let holiday = self.holiday
+        let requested = now < saluteRequestedUntil
+        let value = FestiveConfig(garlands: preferences.garlands, brightness: preferences.garlandBrightness,
+                                  festive: holiday.isFestive, salute: holiday == .midnightSalute || requested,
+                                  saluteDuration: holiday == .midnightSalute ? 90 : 12)
+        festiveCache = (now, value)
+        return value
+    }
+
     /// The season the scene shows right now.
     var season: Season { preferences.seasonMode.resolve(on: Date()) }
 

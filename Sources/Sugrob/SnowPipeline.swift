@@ -13,7 +13,7 @@ import SnowCore
 //   drifts                              (cached mesh per surface, rebuilt only when a surface changes)
 //   .afterSurfaces passes               ← garlands on window edges
 //   drops, chunks, falling ice, shards  (dynamic mesh)
-//   simulated particles                 (particleVertex, one instance each)
+//   simulated particles                 (particleVertex: flakes, debris, petals, leaves, splashes, fireflies)
 //   .afterParticles passes              ← seasonal particles with their own simulation
 //   balls, snowmen                      (dynamic mesh)
 //   near procedural snow field
@@ -190,6 +190,7 @@ final class SnowFrameRenderer {
     private var dynamicScratch: [GPUVertex] = []
     private var particleScratch: [GPUParticle] = []
     private var cachedOpacity: Float = -1
+    private var driftLayer: SnowLayer = .snow
     private var frostKey = FrostKey()
     private var frostPointer: Point?
     private var frostBuiltAt = -1.0
@@ -264,6 +265,7 @@ final class SnowFrameRenderer {
 
         particleScratch.removeAll(keepingCapacity: true)
         SnowMesh.particles(&particleScratch, world: world, opacity: alpha)
+        SnowMesh.seasonalExtras(&particleScratch, world: world, opacity: alpha)
         let particles = write(particleScratch, into: &particleBuffers[slot], device: device, stats: &stats)
 
         var viewport = SIMD2<Float>(Float(world.width), Float(world.height))
@@ -329,6 +331,8 @@ final class SnowFrameRenderer {
         if !world.chunks.isEmpty || !world.fallingIcicles.isEmpty || !world.shards.isEmpty { return true }
         if world.balls.contains(where: { $0.thrown || $0.velocity.y != 0 || $0.velocity.x != 0 }) { return true }
         if world.particles.contains(where: \.debris) { return true }
+        // Petals blown off, leaves rustled, a season switching (rain, calm leaves and fireflies stay calm).
+        if world.elapsed < world.seasonalFastUntil { return true }
         return world.snowmen.contains { $0.state != .idle && $0.state != .sitting }
     }
 
@@ -349,6 +353,8 @@ final class SnowFrameRenderer {
     }
 
     private func updateDrifts(opacity: Float, frame: Int, completed: Int, stats: inout Stats) {
+        // Snow and petals mesh with different materials.
+        if world.layer != driftLayer { driftLayer = world.layer; driftCache.removeAll() }
         guard world.configuration.accumulation else {
             if drifts.count > 0 { drifts.invalidate(); driftCache.removeAll() }
             return
@@ -413,12 +419,13 @@ final class SnowFrameRenderer {
     private func fieldUniforms(_ field: SnowField, opacity: Float) -> FieldUniforms {
         let state = world.field
         let pointer = world.pointer ?? Point(-10_000, -10_000)
+        let fade = world.seasonFade
         return FieldUniforms(viewport: SIMD2(Float(world.width), Float(world.height)),
                              pointer: SIMD2(Float(pointer.x), Float(pointer.y)),
                              fall: Float(state.fall), drift: Float(state.drift), time: Float(state.time),
                              fallRate: Float(state.fallRate), windSpeed: Float(state.windSpeed),
                              turbulence: Float(state.turbulence), pointerPush: Float(world.pointerPush),
-                             opacity: opacity, depthLow: Float(field.depthLow), depthHigh: Float(field.depthHigh),
+                             opacity: opacity * Float(fade * fade * (3 - 2 * fade)), depthLow: Float(field.depthLow), depthHigh: Float(field.depthHigh),
                              depthBias: Float(field.depthBias), sizeScale: flakeScale,
                              firstIndex: field.firstIndex, seed: field.seed, kind: field.kind.rawValue)
     }

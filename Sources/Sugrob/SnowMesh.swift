@@ -54,6 +54,27 @@ enum SnowStyle {
     /// Knitted beanie. uv = −1 … 1 hat box (y down, rim at 1), color = yarn colour + opacity,
     /// `style.y` = 0 for the hat, 1 for the pompom (uv = unit disc).
     static let beanie: Float = 16
+    // Seasons. Seasonal sprites keep their own colours (no wallpaper tint), like the props.
+    /// Sakura petal. uv = −1…1 box: u along the petal (claw at −1, notched tip at 1), v across;
+    /// `style.y` = seed 0…1, plus 2 when its back faces the viewer.
+    static let petal: Float = 18
+    /// Autumn leaf (maple or oak by seed, see `leafAspect`). uv box: u from the stem (−1) to the tip (1);
+    /// `style.y` as for the petal.
+    static let leaf: Float = 19
+    /// Rain streak (GPU field). uv = (across, −1 tail … 1 head).
+    static let rain: Float = 20
+    /// Splash droplet. uv = unit disc.
+    static let splash: Float = 21
+    /// Firefly light. uv = −1…1 over the halo, color.a = brightness, `style.y` = colour pick 0…1.
+    static let firefly: Float = 22
+    /// Thin layer of fallen petals on an edge; vertex layout as `drift`.
+    static let petalBed: Float = 23
+
+    /// Width of a leaf's box relative to its length. Maple leaves are nearly round, oak leaves slender.
+    /// Mirrors `leafIsMaple` in Snow.metal.
+    static func leafAspect(_ seed: Double) -> Double {
+        (seed * 7.3).truncatingRemainder(dividingBy: 1) < 0.62 ? 0.92 : 0.56
+    }
 }
 
 enum SnowMesh {
@@ -95,7 +116,10 @@ enum SnowMesh {
     }
 
     /// Balls, static snowman faces and living snowmen.
-    static func front(_ vertices: inout [GPUVertex], world: SnowWorld, opacity alpha: Float) {
+    static func front(_ vertices: inout [GPUVertex], world: SnowWorld, opacity: Float) {
+        // Outside winter snowmen and balls melt away (fade) before they are removed.
+        let alpha = opacity * Float(1 - world.snowmanMelt * world.snowmanMelt)
+        guard alpha > 0.001 else { return }
         for ball in world.balls {
             let r = ball.radius * ball.depthScale
             if ball.surfaceID != nil {
@@ -117,12 +141,18 @@ enum SnowMesh {
         for snowman in world.snowmen { livingSnowman(&vertices, snowman, world: world, opacity: alpha) }
     }
 
-    /// Simulated particles (flakes that land, debris) as instances.
+    /// Simulated particles (flakes that land, debris, seasonal petals, leaves, splashes) as instances,
+    /// then settled leaves and fireflies.
     static func particles(_ output: inout [GPUParticle], world: SnowWorld, opacity: Float) {
         let upright = SIMD2<Float>(1, 0)
+        let time = world.elapsed
         for particle in world.particles {
             let a = Float(particle.opacity) * opacity
             let position = point(particle.position.x, particle.position.y)
+            if particle.kind != .snow {
+                if let instance = seasonal(particle, position: position, opacity: a, time: time) { output.append(instance) }
+                continue
+            }
             if particle.debris {
                 output.append(GPUParticle(position: position, axis: upright, radius: Float(particle.radius),
                                           opacity: a * 0.9, style: SnowStyle.flake, param: 0))
@@ -140,6 +170,47 @@ enum SnowMesh {
                 output.append(GPUParticle(position: position, axis: upright, radius: Float(particle.radius * spread * flakeHalo),
                                           opacity: a * (0.62 + 0.38 * depth), style: SnowStyle.flake, param: depth))
             }
+        }
+    }
+
+    private static func seasonal(_ particle: SnowParticle, position: SIMD2<Float>, opacity a: Float, time: Double) -> GPUParticle? {
+        let seed = particle.phase / (2 * .pi)
+        switch particle.kind {
+        case .petal, .leaf:
+            // Tumbling: the box narrows across as the petal or leaf turns edge-on, and shows its back past 90°.
+            let leaf = particle.kind == .leaf
+            let flip = time * (leaf ? 1.1 + 1.8 * seed : 2 + 3 * seed) + particle.phase * 3
+            let c = cos(flip)
+            let across = particle.radius * (leaf ? SnowStyle.leafAspect(seed) : 0.62) * max(0.13, abs(c))
+            let axis = SIMD2<Float>(Float(cos(particle.angle)), Float(sin(particle.angle))) * Float(particle.radius / across)
+            return GPUParticle(position: position, axis: axis, radius: Float(across), opacity: a,
+                               style: leaf ? SnowStyle.leaf : SnowStyle.petal, param: Float(seed + (c < 0 ? 2 : 0)))
+        case .raindrop:
+            let speed = hypot(particle.velocity.x, particle.velocity.y)
+            let direction = speed > 1 ? SIMD2<Float>(Float(particle.velocity.x / speed), Float(particle.velocity.y / speed)) : SIMD2<Float>(1, 0)
+            return GPUParticle(position: position, axis: direction * Float(1 + min(1.5, speed * 0.006)),
+                               radius: Float(particle.radius), opacity: a, style: SnowStyle.splash, param: 0)
+        default:
+            return nil
+        }
+    }
+
+    /// Autumn leaves lying on window tops and summer-night fireflies.
+    static func seasonalExtras(_ output: inout [GPUParticle], world: SnowWorld, opacity: Float) {
+        for leaf in world.leaves {
+            guard let p = world.leafPosition(leaf) else { continue }
+            // Seen from the front a lying leaf is foreshortened; it rocks for a moment after landing.
+            let rock = leaf.age < 1.4 ? sin(leaf.age * 11) * 0.3 * (1 - leaf.age / 1.4) : 0
+            let angle = leaf.angle + rock
+            let across = leaf.size * SnowStyle.leafAspect(leaf.seed) * 0.6
+            let axis = SIMD2<Float>(Float(cos(angle)), Float(sin(angle))) * Float(leaf.size / across)
+            output.append(GPUParticle(position: point(p.x, p.y), axis: axis, radius: Float(across), opacity: opacity,
+                                      style: SnowStyle.leaf, param: Float(leaf.seed)))
+        }
+        for firefly in world.fireflies where firefly.glow > 0.004 {
+            output.append(GPUParticle(position: point(firefly.position.x, firefly.position.y), axis: SIMD2(1, 0),
+                                      radius: Float(firefly.size), opacity: Float(firefly.glow) * opacity,
+                                      style: SnowStyle.firefly, param: Float(firefly.seed)))
         }
     }
 
@@ -283,6 +354,9 @@ enum SnowMesh {
         let isGround = s.id == 0
         let rightEdge = s.x + s.width
         let seed = s.y * 17.0
+        let material = world.layer == .petals ? SnowStyle.petalBed : SnowStyle.drift
+        // Petals lying on the edge poke out above the thin layer: a taller band above the crest.
+        let margin = world.layer == .petals ? 5.0 : crestMargin
         let end = surface.depths.count - 1
         guard end > 0 else { return }
 
@@ -334,14 +408,14 @@ enum SnowMesh {
                 guard (b0 - c0) + (b1 - c1) > 0.1 else { continue }
                 let shade0 = slopeLight(crest(x0 + 2) - crest(x0 - 2))
                 let shade1 = slopeLight(crest(x1 + 2) - crest(x1 - 2))
-                let top0 = c0 - crestMargin, top1 = c1 - crestMargin
+                let top0 = c0 - margin, top1 = c1 - margin
                 let bottom0 = b0 + shadowMargin, bottom1 = b1 + shadowMargin
                 // Sparkle channel 1 = loose snow … 0.001 = fully pressed (0 would read as "no glints" only).
                 let k0 = max(0.001, 1 - firmness(x0)), k1 = max(0.001, 1 - firmness(x1))
-                let a = driftVertex(x0, top0, crest: c0, base: b0, shade: shade0, contact: contact, sparkle: k0, seed: seed, opacity: opacity)
-                let b = driftVertex(x1, top1, crest: c1, base: b1, shade: shade1, contact: contact, sparkle: k1, seed: seed, opacity: opacity)
-                let c = driftVertex(x1, bottom1, crest: c1, base: b1, shade: shade1, contact: contact, sparkle: k1, seed: seed, opacity: opacity)
-                let d = driftVertex(x0, bottom0, crest: c0, base: b0, shade: shade0, contact: contact, sparkle: k0, seed: seed, opacity: opacity)
+                let a = driftVertex(x0, top0, crest: c0, base: b0, shade: shade0, contact: contact, sparkle: k0, seed: seed, opacity: opacity, style: material)
+                let b = driftVertex(x1, top1, crest: c1, base: b1, shade: shade1, contact: contact, sparkle: k1, seed: seed, opacity: opacity, style: material)
+                let c = driftVertex(x1, bottom1, crest: c1, base: b1, shade: shade1, contact: contact, sparkle: k1, seed: seed, opacity: opacity, style: material)
+                let d = driftVertex(x0, bottom0, crest: c0, base: b0, shade: shade0, contact: contact, sparkle: k0, seed: seed, opacity: opacity, style: material)
                 output.append(a); output.append(b); output.append(c); output.append(a); output.append(c); output.append(d)
             }
         }
@@ -353,9 +427,9 @@ enum SnowMesh {
     }
 
     private static func driftVertex(_ x: Double, _ y: Double, crest: Double, base: Double, shade: Float, contact: Float,
-                                    sparkle: Float, seed: Double, opacity: Float) -> GPUVertex {
+                                    sparkle: Float, seed: Double, opacity: Float, style: Float = SnowStyle.drift) -> GPUVertex {
         GPUVertex(position: point(x, y), uv: SIMD2(Float(y - crest), Float(y - base)),
-                  color: SIMD4(shade, contact, sparkle, opacity), style: SIMD2(SnowStyle.drift, Float(x + seed)))
+                  color: SIMD4(shade, contact, sparkle, opacity), style: SIMD2(style, Float(x + seed)))
     }
 
     // MARK: Chunks

@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import SnowCore
 
 /// What falls from the sky and what lies on the windows.
 enum Season: String, Codable, CaseIterable, Sendable {
@@ -94,6 +95,34 @@ enum Holiday: Equatable, Sendable {
     }
 
     var isFestive: Bool { self != .none }
+}
+
+extension Season {
+    /// The simulation's season (SnowCore).
+    var snowSeason: SnowSeason {
+        switch self {
+        case .winter: return .winter
+        case .spring: return .spring
+        case .summer: return .summer
+        case .autumn: return .autumn
+        }
+    }
+}
+
+extension SnowWorld {
+    /// Season from the settings and local night (fireflies). Called with the settings and a few times a minute.
+    func applySeason(_ season: Season, date: Date = Date()) {
+        let night = SeasonParticleStyle.isNight(date)
+        if configuration.season != season.snowSeason { configuration.season = season.snowSeason }
+        if configuration.night != night { configuration.night = night }
+    }
+
+    /// Diagnostics: `--season spring|summer|autumn|winter`, `--night`.
+    func applySeasonArguments(_ arguments: [String]) {
+        if let index = arguments.firstIndex(of: "--season"), arguments.indices.contains(index + 1),
+           let season = SnowSeason(rawValue: arguments[index + 1]) { configuration.season = season }
+        if arguments.contains("--night") { configuration.night = true }
+    }
 }
 
 /// How each season's falling particles look and move. The renderer maps `kind` to a sprite shape;

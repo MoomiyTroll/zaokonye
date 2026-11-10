@@ -27,6 +27,15 @@ struct GarlandStrand: Equatable {
 /// - bulbs are tiny (1.5–2.1 pt) and dim by default; brightness follows the user's slider;
 /// - only exposed stretches of an edge get lights (a window covering part of the edge breaks the wire);
 /// - geometry is pure: same input → same output, so it can be cached until windows move.
+/// Where garlands may go. Mac windows keep their traffic-light corner free; iPhone cards have none.
+struct GarlandOptions: Equatable {
+    var minimumWidth = 180.0
+    var leadingInset = 84.0
+    var maxStrands = 8
+    static let mac = GarlandOptions()
+    static let phone = GarlandOptions(minimumWidth: 120, leadingInset: 16, maxStrands: 5)
+}
+
 enum GarlandLayout {
     static let minimumWidth = 180.0
     static let trafficLightsInset = 84.0
@@ -44,16 +53,17 @@ enum GarlandLayout {
     static let festivePalette: [SIMD3<Float>] = calmPalette + [SIMD3(1.0, 0.82, 0.30), SIMD3(0.92, 0.42, 0.95)]
 
     /// Static geometry for the given surfaces (wire + bulb anchor points). Rebuild only when surfaces change.
-    static func strands(for surfaces: [SurfaceGeometry], activeID: UInt32?, festive: Bool) -> [GarlandStrand] {
+    static func strands(for surfaces: [SurfaceGeometry], activeID: UInt32?, festive: Bool,
+                        options: GarlandOptions = .mac) -> [GarlandStrand] {
         let palette = festive ? festivePalette : calmPalette
         var result: [GarlandStrand] = []
         // Widest windows first: a few good garlands beat a dozen tiny ones.
         let candidates = surfaces
-            .filter { $0.id != 0 && $0.id != activeID && $0.width >= minimumWidth }
+            .filter { $0.id != 0 && $0.id != activeID && $0.width >= options.minimumWidth }
             .sorted { $0.width > $1.width }
         for surface in candidates {
-            for span in exposedSpans(of: surface) {
-                guard result.count < maxStrands else { return result }
+            for span in exposedSpans(of: surface, leadingInset: options.leadingInset) {
+                guard result.count < options.maxStrands else { return result }
                 if let strand = strand(on: surface, from: span.lowerBound, to: span.upperBound, palette: palette) {
                     result.append(strand)
                 }
@@ -82,8 +92,8 @@ enum GarlandLayout {
 
     // MARK: Geometry
 
-    private static func exposedSpans(of surface: SurfaceGeometry) -> [ClosedRange<Double>] {
-        let left = surface.x + trafficLightsInset
+    private static func exposedSpans(of surface: SurfaceGeometry, leadingInset: Double) -> [ClosedRange<Double>] {
+        let left = surface.x + leadingInset
         let right = surface.x + surface.width - endInset
         guard right - left >= 60 else { return [] }
         var spans: [ClosedRange<Double>] = []
@@ -208,12 +218,13 @@ struct SaluteSimulation {
     }
 
     private mutating func burst(_ rocket: Rocket) {
-        let count = min(90, 2400 - sparks.count)
+        let count = min(130, 2400 - sparks.count)
         guard count > 0 else { return }
-        let speed = value(110, 190)
-        for i in 0..<count {
-            let angle = Double(i) / Double(count) * 2 * .pi + value(-0.05, 0.05)
-            let v = speed * value(0.7, 1.0)
+        let speed = value(140, 240)
+        for _ in 0..<count {
+            // A sphere of sparks seen from the side: random directions, speeds filling the disc.
+            let angle = value(0, 2 * .pi)
+            let v = speed * (0.25 + 0.75 * sqrt(unit()))
             let tint = unit() < 0.2 ? SIMD3<Float>(1, 0.95, 0.85) : rocket.color
             let life = value(1.2, 2.0)
             sparks.append(Spark(position: rocket.position, velocity: Point(cos(angle) * v, sin(angle) * v),

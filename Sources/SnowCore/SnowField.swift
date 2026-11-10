@@ -2,7 +2,7 @@ import Foundation
 
 /// Airborne particle kinds. The raw value is what the GPU sees: `kind` of a procedural field and of every
 /// CPU particle instance. Snow.metal maps a kind to a material in `particleStyle`.
-/// Seasonal kinds are reserved: until the shader implements them they render as snow.
+/// Fields of every kind share the same stateless motion; `fieldSway` and the shader's per-kind sprite differ.
 public enum ParticleKind: UInt32, Sendable, CaseIterable {
     /// Round flake; crystals for the mid-sized ones.
     case snow = 0
@@ -12,6 +12,16 @@ public enum ParticleKind: UInt32, Sendable, CaseIterable {
     case raindrop = 3
     case firefly = 4
     case leaf = 5
+
+    /// Side-to-side sway relative to snow in the GPU field. Mirrored by `kindSway` in Snow.metal.
+    public var fieldSway: Double {
+        switch self {
+        case .petal: return 2.4
+        case .raindrop: return 0.06
+        case .leaf: return 3.0
+        default: return 1
+        }
+    }
 }
 
 /// Stateless falling snow, drawn on the GPU.
@@ -83,7 +93,7 @@ public struct SnowField: Sendable, Equatable {
         let n = max(1, (speed * Self.fallPeriod / spanY).rounded())
         let fallSpeed = n * spanY / Self.fallPeriod
         let response = ((0.4 + 0.8 * depth) * 64).rounded() / 64
-        let amplitude = (6 + radius * 4) * (0.6 + 0.8 * u(2))
+        let amplitude = (6 + radius * 4) * (0.6 + 0.8 * u(2)) * kind.fieldSway
         let step = 2 * Double.pi / Self.timePeriod
         let frequency = max(1, ((0.5 + 0.6 * u(3)) / step).rounded()) * step
         let phase = u(4) * 2 * .pi
@@ -150,25 +160,31 @@ extension SnowWorld {
     /// everything (near). Counts scale with screen area and `configuration.quality`.
     public var snowFields: [SnowField] {
         let snowfall = configuration.snowfall
-        let total = min(16_000, Int(snowfall.fieldDensity * width * height / 1_000_000 * configuration.quality))
+        let season = configuration.season
+        let density = snowfall.fieldDensity * season.fieldDensityScale
+        let total = min(16_000, Int(density * width * height / 1_000_000 * configuration.quality))
         guard total > 0 else { return [] }
-        let far = Int(Double(total) * 0.64)
+        let kind = season.fieldKind
+        // Big petals and leaves keep a larger share in the near field so they read as individual things.
+        let far = Int(Double(total) * (kind == .snow || kind == .raindrop ? 0.64 : 0.55))
         return [
-            SnowField(count: far, firstIndex: 0, depthLow: 0, depthHigh: 0.55, depthBias: snowfall.depthBias, seed: fieldSeed),
-            SnowField(count: total - far, firstIndex: 100_000, depthLow: 0.55, depthHigh: 1, depthBias: 1.25, seed: fieldSeed)
+            SnowField(kind: kind, count: far, firstIndex: 0, depthLow: 0, depthHigh: 0.55, depthBias: snowfall.depthBias, seed: fieldSeed),
+            SnowField(kind: kind, count: total - far, firstIndex: 100_000, depthLow: 0.55, depthHigh: 1, depthBias: 1.25, seed: fieldSeed)
         ]
     }
 
     /// Flakes in the air: GPU fields plus simulated ones.
     public var flakesInAir: Int {
-        snowFields.reduce(0) { $0 + $1.count } + particles.reduce(0) { $0 + ($1.debris ? 0 : 1) }
+        snowFields.reduce(0) { $0 + $1.count } + particles.reduce(0) { $0 + ($1.debris || $1.kind != .snow ? 0 : 1) }
     }
 
     /// Effective sideways wind (configuration plus gusts), in `SnowConfiguration.wind` units.
     public var effectiveWind: Point { Point(configuration.wind.x + field.gust, configuration.wind.y) }
 
     /// Fall rate of the GPU fields: snowfall speed, sped up or held back by vertical wind.
-    var fieldFallRate: Double { max(0.15, configuration.snowfall.speed + configuration.wind.y * 0.75) }
+    var fieldFallRate: Double {
+        max(0.15, configuration.snowfall.speed * configuration.season.fallScale + configuration.wind.y * 0.75)
+    }
 
     func updateField(dt: Double) {
         var target = 0.0
@@ -196,7 +212,9 @@ extension SnowWorld {
     /// Bins covered by a window in front (`exposed == false`) get nothing; bins under another snow-catching
     /// edge higher up (along the wind slant) are sheltered and get a tenth.
     func accumulate(dt: Double) {
-        let rate = configuration.snowfall.accumulationRate * dt
+        // Only what the season lets settle: snow in winter, a thin petal layer in spring.
+        guard let wanted = configuration.season.layer, wanted == layer, !layerClearing else { return }
+        let rate = configuration.snowfall.accumulationRate * dt * (layer == .petals ? 0.12 : 1)
         guard rate > 0 else { return }
         let windBias = max(-1, min(1, effectiveWind.x)) * 0.4
         for s in surfaces.indices {
