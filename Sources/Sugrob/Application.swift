@@ -33,9 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         trackerTimer = timer
         RunLoop.main.add(timer, forMode: .common)
         observeEnvironment()
-        let firstLaunch = !UserDefaults.standard.bool(forKey: "Tryflake.HasLaunched")
+        let firstLaunch = !UserDefaults.standard.bool(forKey: "Sugrob.HasLaunched")
         if firstLaunch || ProcessInfo.processInfo.arguments.contains("--show-settings") || context == nil {
-            UserDefaults.standard.set(true, forKey: "Tryflake.HasLaunched")
+            UserDefaults.standard.set(true, forKey: "Sugrob.HasLaunched")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showPopover() }
         }
         if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
@@ -58,9 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
         if let button = item.button {
-            button.image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "Tryflake — настройки снега")
+            button.image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "Сугроб — настройки снега")
             button.image?.isTemplate = true
-            button.toolTip = "Tryflake — снег на рабочем столе"
+            button.toolTip = "Сугроб — снег на рабочем столе"
             button.target = self; button.action = #selector(statusClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
@@ -80,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(.separator())
             let preferences = NSMenuItem(title: "Настройки…", action: #selector(openSettings), keyEquivalent: ",")
             preferences.target = self; menu.addItem(preferences)
-            menu.addItem(NSMenuItem(title: "Выйти из Tryflake", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+            menu.addItem(NSMenuItem(title: "Выйти из Сугроба", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
         } else if popover.isShown { popover.performClose(nil) } else { showPopover() }
     }
@@ -144,14 +144,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-struct TryflakeMain {
+struct SugrobMain {
     @MainActor static func main() {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--diagnostics") {
             runDiagnostics(arguments: arguments)
             return
         }
-        let existing = NSRunningApplication.runningApplications(withBundleIdentifier: "local.tryflake.app")
+        let existing = NSRunningApplication.runningApplications(withBundleIdentifier: "local.sugrob.app")
             .first { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
         if let existing {
             existing.activate(options: [.activateAllWindows])
@@ -201,7 +201,7 @@ struct TryflakeMain {
             let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
             print(String(decoding: data, as: UTF8.self))
         } catch {
-            FileHandle.standardError.write(Data("Tryflake: \(error.localizedDescription)\n".utf8))
+            FileHandle.standardError.write(Data("Сугроб: \(error.localizedDescription)\n".utf8))
             exit(1)
         }
     }

@@ -90,7 +90,7 @@ struct SettingsView: View {
             Image(systemName: "snowflake").font(.system(size: 25, weight: .light)).foregroundStyle(winterAccent)
                 .frame(width: 38, height: 38).background(winterAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 3) {
-                Text("Tryflake").font(.system(size: 20, weight: .semibold, design: .rounded)).tracking(-0.5)
+                Text("Сугроб").font(.system(size: 20, weight: .semibold, design: .rounded)).tracking(-0.5)
                 Text("Немного зимы на вашем Mac").font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Spacer()

@@ -27,11 +27,11 @@ final class SettingsStore: ObservableObject {
     private var saved: AnyCancellable?
 
     init() {
-        let data = UserDefaults.standard.data(forKey: "Tryflake.Preferences.v1")
+        let data = UserDefaults.standard.data(forKey: "Sugrob.Preferences.v1")
         preferences = data.flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences()
         loginEnabled = SMAppService.mainApp.status == .enabled
         saved = $preferences.dropFirst().debounce(for: .milliseconds(250), scheduler: RunLoop.main).sink { value in
-            if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: "Tryflake.Preferences.v1") }
+            if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: "Sugrob.Preferences.v1") }
         }
     }
 
@@ -56,7 +56,7 @@ final class SettingsStore: ObservableObject {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             loginEnabled = SMAppService.mainApp.status == .enabled
             if enabled, SMAppService.mainApp.status == .requiresApproval {
-                errorMessage = "Разрешите Tryflake в Настройки системы → Основные → Объекты входа."
+                errorMessage = "Разрешите Сугроб в Настройки системы → Основные → Объекты входа."
             }
         } catch {
             errorMessage = "Автозапуск: \(error.localizedDescription)"

@@ -13,4 +13,4 @@ test:
 	bash scripts/test.sh
 
 diagnostics: build
-	build/Tryflake.app/Contents/MacOS/Tryflake --diagnostics --render-preview build/snow-preview.png
+	build/Sugrob.app/Contents/MacOS/Sugrob --diagnostics --render-preview build/snow-preview.png

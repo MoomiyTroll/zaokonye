@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "Tryflake",
+    name: "Sugrob",
     platforms: [.macOS(.v14)],
-    products: [.executable(name: "Tryflake", targets: ["Tryflake"])],
+    products: [.executable(name: "Sugrob", targets: ["Sugrob"])],
     targets: [
         .target(name: "SnowCore"),
-        .executableTarget(name: "Tryflake", dependencies: ["SnowCore"],
+        .executableTarget(name: "Sugrob", dependencies: ["SnowCore"],
                           resources: [.copy("Resources/Snow.metal")]),
         .executableTarget(name: "SnowCoreChecks", dependencies: ["SnowCore"], path: "Tests/SnowCoreChecks")
     ]

@@ -47,7 +47,7 @@ final class DesktopOverlay {
         let window = OverlayPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                                   backing: .buffered, defer: false)
         self.window = window
-        window.title = "Tryflake Snow Overlay"
+        window.title = "Sugrob Snow Overlay"
         window.isOpaque = false; window.backgroundColor = .clear
         window.hasShadow = false; window.ignoresMouseEvents = true
         window.hidesOnDeactivate = false; window.isFloatingPanel = true

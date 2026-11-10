@@ -7,7 +7,7 @@ enum RenderFailure: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unavailable: return "Не удалось подключить Metal. Проверьте поддержку видеокарты."
-        case .missingShader: return "В приложении отсутствует Snow.metal. Пересоберите Tryflake скриптом scripts/build.sh."
+        case .missingShader: return "В приложении отсутствует Snow.metal. Пересоберите Сугроб скриптом scripts/build.sh."
         case .pipeline: return "Не удалось создать графическую очередь Metal."
         }
     }
@@ -26,7 +26,7 @@ final class MetalContext {
         let source = try String(contentsOf: url, encoding: .utf8)
         let library = try device.makeLibrary(source: source, options: nil)
         let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.label = "Tryflake / transparent snow"
+        descriptor.label = "Sugrob / transparent snow"
         descriptor.vertexFunction = library.makeFunction(name: "snowVertex")
         descriptor.fragmentFunction = library.makeFunction(name: "snowFragment")
         descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm

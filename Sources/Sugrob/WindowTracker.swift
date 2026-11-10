@@ -12,7 +12,7 @@ enum WindowTracker {
             return DesktopSnapshot(windows: [])
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let ownBundleID = Bundle.main.bundleIdentifier ?? "local.tryflake.app"
+        let ownBundleID = Bundle.main.bundleIdentifier ?? "local.sugrob.app"
         var ownerKinds: [Int32: WindowOwnerKind] = [:]
         let candidates = list.compactMap { info -> WindowCandidate? in
             guard let id = info[kCGWindowNumber as String] as? UInt32,

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-if [[ ! -d "$PROJECT_DIR/build/Tryflake.app" ]]; then
+if [[ ! -d "$PROJECT_DIR/build/Sugrob.app" ]]; then
     bash "$PROJECT_DIR/scripts/build.sh"
 fi
-open "$PROJECT_DIR/build/Tryflake.app" --args --show-settings
+open "$PROJECT_DIR/build/Sugrob.app" --args --show-settings
