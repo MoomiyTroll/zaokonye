@@ -34,11 +34,11 @@ enum Season: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// Meteorological seasons for the northern hemisphere.
+    /// «Авто» for a snow app: winter is long (November–March), autumn is September–October.
     static func of(_ date: Date, calendar: Calendar = .current) -> Season {
         switch calendar.component(.month, from: date) {
-        case 12, 1, 2: return .winter
-        case 3, 4, 5: return .spring
+        case 11, 12, 1, 2, 3: return .winter
+        case 4, 5: return .spring
         case 6, 7, 8: return .summer
         default: return .autumn
         }
