@@ -12,6 +12,33 @@ struct Preferences: Codable, Equatable {
     var allScreens = true
     var energyAware = true
     var maxDepth = 22.0
+    var melting = true
+    var icicles = true
+    var frost = true
+    /// Pause automatically during calls, screen sharing, fullscreen apps and low battery.
+    var autoPause = true
+
+    init() {}
+
+    // Tolerant decoding: preferences saved by older versions keep their values.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Preferences.defaults
+        snowfall = try c.decodeIfPresent(Snowfall.self, forKey: .snowfall) ?? d.snowfall
+        tool = (try? c.decodeIfPresent(SnowTool.self, forKey: .tool)) ?? d.tool
+        wind = try c.decodeIfPresent(Point.self, forKey: .wind) ?? d.wind
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
+        accumulation = try c.decodeIfPresent(Bool.self, forKey: .accumulation) ?? d.accumulation
+        allScreens = try c.decodeIfPresent(Bool.self, forKey: .allScreens) ?? d.allScreens
+        energyAware = try c.decodeIfPresent(Bool.self, forKey: .energyAware) ?? d.energyAware
+        maxDepth = try c.decodeIfPresent(Double.self, forKey: .maxDepth) ?? d.maxDepth
+        melting = try c.decodeIfPresent(Bool.self, forKey: .melting) ?? d.melting
+        icicles = try c.decodeIfPresent(Bool.self, forKey: .icicles) ?? d.icicles
+        frost = try c.decodeIfPresent(Bool.self, forKey: .frost) ?? d.frost
+        autoPause = try c.decodeIfPresent(Bool.self, forKey: .autoPause) ?? d.autoPause
+    }
+
+    static let defaults = Preferences()
 }
 
 @MainActor
@@ -42,6 +69,9 @@ final class SettingsStore: ObservableObject {
         result.accumulation = preferences.accumulation
         result.maxDepth = preferences.maxDepth
         result.quality = economyActive ? 0.55 : 1
+        result.melting = preferences.melting
+        result.icicles = preferences.icicles
+        result.frost = preferences.frost
         return result
     }
 

@@ -14,18 +14,19 @@ public enum Snowfall: String, Codable, CaseIterable, Sendable {
 }
 
 public enum SnowTool: String, Codable, CaseIterable, Sendable {
-    case mitten, shovel, snowball
+    case mitten, shovel, snowball, finger
     public var title: String {
-        switch self { case .mitten: return "Варежка"; case .shovel: return "Лопата"; case .snowball: return "Снежки" }
+        switch self { case .mitten: return "Варежка"; case .shovel: return "Лопата"; case .snowball: return "Снежки"; case .finger: return "Палец" }
     }
     public var symbol: String {
-        switch self { case .mitten: return "hand.draw"; case .shovel: return "square.stack.3d.down.right"; case .snowball: return "circle.dotted.circle" }
+        switch self { case .mitten: return "hand.draw"; case .shovel: return "square.stack.3d.down.right"; case .snowball: return "circle.dotted.circle"; case .finger: return "hand.point.up.left" }
     }
     public var hint: String {
         switch self {
         case .mitten: return "Сталкивайте снег курсором — сугроб падает кусками."
         case .shovel: return "Проведите по сугробу, чтобы расчистить широкую полосу."
         case .snowball: return "Тяните снег вдоль края окна. Сложите три шара в снеговика."
+        case .finger: return "Проведите по сугробу с зажатой кнопкой — останется узкая борозда."
         }
     }
 }
@@ -36,6 +37,12 @@ public struct SnowConfiguration: Sendable {
     public var accumulation = true
     public var maxDepth: Double = 22
     public var quality: Double = 1
+    /// Drifts on the active window slowly thaw and drip.
+    public var melting = true
+    /// Icicles grow under long-standing drifts on window bottom edges and the Dock.
+    public var icicles = true
+    /// Frost creeps in from the screen corners while the Mac is idle.
+    public var frost = true
     public init() {}
 }
 
