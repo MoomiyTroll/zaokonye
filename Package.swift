@@ -3,8 +3,9 @@ import PackageDescription
 
 let package = Package(
     name: "Sugrob",
-    platforms: [.macOS(.v14)],
-    products: [.executable(name: "Sugrob", targets: ["Sugrob"])],
+    platforms: [.macOS(.v14), .iOS(.v17)],
+    products: [.executable(name: "Sugrob", targets: ["Sugrob"]),
+               .library(name: "SnowCore", targets: ["SnowCore"])],
     targets: [
         .target(name: "SnowCore"),
         .executableTarget(name: "Sugrob", dependencies: ["SnowCore"],

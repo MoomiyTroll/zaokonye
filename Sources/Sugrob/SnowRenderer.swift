@@ -92,6 +92,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     let context: MetalContext
     let world: SnowWorld
     var opacity: Double = 1
+    /// Multiplier for snow colour, e.g. picked up from the wallpaper. (1,1,1) = pure snow.
+    var tint = SIMD3<Float>(1, 1, 1)
     var beforeFrame: (() -> Void)?
     private var previousTime: CFTimeInterval = 0
     private var buffers: [MTLBuffer?] = [nil, nil, nil]

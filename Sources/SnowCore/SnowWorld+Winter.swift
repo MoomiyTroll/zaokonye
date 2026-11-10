@@ -63,6 +63,7 @@ extension SnowWorld {
         let velocity = surfaces[s].velocity
         chunkSystem.detach(samples, surfaceID: g.id, cursor: Point(g.x + g.width / 2, g.y), velocity: velocity, tool: .shovel)
         for p in dust { burst(at: p) }
+        emit(.driftShaken(at: Point(g.x + g.width / 2, g.y)))
         surfaces[s].age = 0
         for k in icicles.indices.reversed() where icicles[k].surfaceID == g.id {
             dropIcicle(k, kick: Point(velocity.x * 0.25 + winterRandom.value(-50, 50), winterRandom.value(-40, 10)))
@@ -258,6 +259,7 @@ extension SnowWorld {
     /// Breaks the icicle under `p` (click): it falls, spins and shatters on the next surface.
     @discardableResult public func breakIcicle(at p: Point) -> Bool {
         guard let k = icicleIndex(at: p) else { return false }
+        emit(.icicleBroke(at: p))
         dropIcicle(k, kick: Point(winterRandom.value(-35, 35), -10))
         return true
     }
@@ -480,6 +482,7 @@ extension SnowWorld {
         splats.append(SnowSplat(id: nextWinterID, surfaceID: g.id, offset: Point(p.x - g.x, p.y - g.y), radius: radius,
                                 age: 0, seed: winterRandom.unit(), angle: winterRandom.value(-0.5, 0.5), slid: 0, slideSpeed: 0))
         nextWinterID += 1
+        emit(.snowballSplat(at: p))
         for _ in 0..<6 { burst(at: Point(p.x + winterRandom.value(-radius, radius) * 0.5, p.y + winterRandom.value(-radius, radius) * 0.4)) }
     }
 

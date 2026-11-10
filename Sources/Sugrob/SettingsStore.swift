@@ -17,6 +17,12 @@ struct Preferences: Codable, Equatable {
     var frost = true
     /// Pause automatically during calls, screen sharing, fullscreen apps and low battery.
     var autoPause = true
+    /// The snowman walks, hops, climbs windows, falls, shatters and reassembles.
+    var livingSnowman = true
+    var sounds = false
+    var snowGlobe = false
+    /// Snow and its shadows pick up the wallpaper's colour.
+    var wallpaperTint = true
 
     init() {}
 
@@ -36,6 +42,10 @@ struct Preferences: Codable, Equatable {
         icicles = try c.decodeIfPresent(Bool.self, forKey: .icicles) ?? d.icicles
         frost = try c.decodeIfPresent(Bool.self, forKey: .frost) ?? d.frost
         autoPause = try c.decodeIfPresent(Bool.self, forKey: .autoPause) ?? d.autoPause
+        livingSnowman = try c.decodeIfPresent(Bool.self, forKey: .livingSnowman) ?? d.livingSnowman
+        sounds = try c.decodeIfPresent(Bool.self, forKey: .sounds) ?? d.sounds
+        snowGlobe = try c.decodeIfPresent(Bool.self, forKey: .snowGlobe) ?? d.snowGlobe
+        wallpaperTint = try c.decodeIfPresent(Bool.self, forKey: .wallpaperTint) ?? d.wallpaperTint
     }
 
     static let defaults = Preferences()
@@ -74,6 +84,7 @@ final class SettingsStore: ObservableObject {
         result.melting = preferences.melting
         result.icicles = preferences.icicles
         result.frost = preferences.frost
+        result.livingSnowman = preferences.livingSnowman
         return result
     }
 

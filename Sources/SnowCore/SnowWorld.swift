@@ -43,6 +43,8 @@ public struct SnowConfiguration: Sendable {
     public var icicles = true
     /// Frost creeps in from the screen corners while the Mac is idle.
     public var frost = true
+    /// The snowman is alive: walks, hops, climbs onto windows, can be knocked off and reassembles.
+    public var livingSnowman = true
     public init() {}
 }
 
@@ -114,6 +116,7 @@ struct RandomSource {
 
 /// All coordinates are logical points with a top-left origin, independent of the UI and GPU.
 public final class SnowWorld {
+    var pendingEvents: [SnowEvent] = []
     public let width: Double
     public let height: Double
     public var configuration = SnowConfiguration()
@@ -266,6 +269,7 @@ public final class SnowWorld {
         updateBalls(dt: dt)
         let impacts = chunkSystem.update(delta: dt, surfaces: surfaces, width: width, height: height, wind: configuration.wind)
         for impact in impacts {
+            emit(.chunkLanded(at: impact.position, size: impact.area))
             if configuration.accumulation { depositChunk(impact) }
             for _ in 0..<min(4, max(1, Int(impact.area / 40))) { burst(at: impact.position) }
         }
