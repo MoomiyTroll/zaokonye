@@ -64,7 +64,15 @@ shasum -a 256 ~/Downloads/Zaokonye.zip
 
 ## Load
 
-LOAD_EN
+Measured on a MacBook Air M2 with one display and the panel closed, as a share of one CPU core:
+
+| Activity | CPU | Memory |
+|---|---|---|
+| Steady snowfall | 3.5–4% | 136 MB |
+| A window being dragged non-stop | 8.5% | 137 MB |
+| Paused | 0.5% | 96 MB |
+
+On a Mac busy with other work, snowfall sometimes took 6–7%.
 
 Drawing stops while paused and under a full-screen app. During calls and below 20% battery the snow hides itself (auto-pause, can be turned off).
 

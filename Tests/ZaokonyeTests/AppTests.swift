@@ -115,6 +115,17 @@ final class AppTests: XCTestCase {
         XCTAssertGreaterThan(report.screenWind.x, 0.9, "West wind blows to the right")
     }
 
+    /// Off by default, so an ordinary test run never touches the network: ZAOKONYE_NETWORK=1 swift test
+    func testOpenMeteoAnswers() async throws {
+        guard ProcessInfo.processInfo.environment["ZAOKONYE_NETWORK"] != nil else { throw XCTSkip("Network test") }
+        L10n.isRussian = true
+        let place = try await WeatherClient().findPlace("Тверь")
+        XCTAssertEqual(place.name, "Тверь")
+        let report = try await WeatherClient().current(at: place)
+        XCTAssertTrue((-60...50).contains(report.temperature))
+        XCTAssertFalse(report.summary.isEmpty)
+    }
+
     func testStaleWeatherIsIgnored() async {
         await MainActor.run {
             let store = SettingsStore()

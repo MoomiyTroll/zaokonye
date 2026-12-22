@@ -23,7 +23,7 @@ struct SeasonWeatherCard: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
             divider
-            SwitchRow(title: T("Новогодний режим", "New Year mode"), subtitle: T("20 декабря – 10 января, салют в полночь", "20 Dec – 10 Jan, fireworks at midnight"),
+            SwitchRow(title: T("Новогодний режим", "New Year mode"), subtitle: T("До 10 января, в полночь салют", "20 Dec – 10 Jan, fireworks at midnight"),
                       symbol: "party.popper", isOn: $store.preferences.newYear)
             HStack {
                 Spacer().frame(width: 28)
@@ -50,7 +50,7 @@ struct SeasonWeatherCard: View {
             }
             .frame(height: 22)
             divider
-            SwitchRow(title: T("Пасхалки", "Easter eggs"), subtitle: T("Jingle Bells и Let It Snow в Spotify или «Музыке»", "Jingle Bells and Let It Snow in Spotify or Music"),
+            SwitchRow(title: T("Пасхалки", "Easter eggs"), subtitle: T("Оживают под новогодние песни", "Wake up to New Year songs"),
                       symbol: "music.note", isOn: $store.preferences.easterEggs)
             divider
             SwitchRow(title: T("Погода за окном", "Real weather"), subtitle: T("Снег и ветер как на улице", "Snow and wind as they are outside"),

@@ -143,6 +143,8 @@ final class InteractionTests: XCTestCase {
         guard let screen = NSScreen.screens.first, MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Needs a screen and Metal") }
         let context = try MetalContext(shader: shader)
         let store = SettingsStore()
+        let wasEnabled = store.enabled
+        defer { store.enabled = wasEnabled }
         store.enabled = false   // nothing appears on the screen
         let overlay = DesktopOverlay(screen: screen, context: context, settings: store, snapshot: WindowTracker.snapshot())
         defer { overlay.close() }
