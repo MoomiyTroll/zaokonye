@@ -3,7 +3,7 @@ import Foundation
 public enum Snowfall: String, Codable, CaseIterable, Sendable {
     case light, steady, blizzard
     public var title: String {
-        switch self { case .light: return "Лёгкий"; case .steady: return "Ровный"; case .blizzard: return "Метель" }
+        switch self { case .light: return T("Лёгкий", "Light"); case .steady: return T("Ровный", "Steady"); case .blizzard: return T("Метель", "Blizzard") }
     }
     /// Simulated flakes born per second (per 1.25 M square points). These are the few that land on drifts
     /// and react to the mitten; the bulk of the snowfall is drawn by the GPU (`snowFields`).
@@ -18,17 +18,17 @@ public enum Snowfall: String, Codable, CaseIterable, Sendable {
 public enum SnowTool: String, Codable, CaseIterable, Sendable {
     case mitten, shovel, snowball, finger
     public var title: String {
-        switch self { case .mitten: return "Варежка"; case .shovel: return "Лопата"; case .snowball: return "Снежки"; case .finger: return "Палец" }
+        switch self { case .mitten: return T("Варежка", "Mitten"); case .shovel: return T("Лопата", "Shovel"); case .snowball: return T("Снежки", "Snowballs"); case .finger: return T("Палец", "Finger") }
     }
     public var symbol: String {
         switch self { case .mitten: return "hand.draw"; case .shovel: return "square.stack.3d.down.right"; case .snowball: return "circle.dotted.circle"; case .finger: return "hand.point.up.left" }
     }
     public var hint: String {
         switch self {
-        case .mitten: return "Сталкивайте снег курсором — сугроб падает кусками."
-        case .shovel: return "Проведите по сугробу, чтобы расчистить широкую полосу."
-        case .snowball: return "Тяните снег вдоль края окна. Сложите три шара в снеговика."
-        case .finger: return "Проведите по сугробу с зажатой кнопкой — останется узкая борозда."
+        case .mitten: return T("Сталкивайте снег курсором — сугроб падает кусками.", "Push snow with the cursor and the drift falls in chunks.")
+        case .shovel: return T("Проведите по сугробу, чтобы расчистить широкую полосу.", "Sweep along a drift to clear a wide strip.")
+        case .snowball: return T("Тяните снег вдоль края окна. Сложите три шара в снеговика.", "Drag snow along a window edge. Stack three balls into a snowman.")
+        case .finger: return T("Проведите по сугробу с зажатой кнопкой — останется узкая борозда.", "Hold the button and draw a thin groove in the drift.")
         }
     }
 }

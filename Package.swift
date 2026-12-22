@@ -2,14 +2,16 @@
 import PackageDescription
 
 let package = Package(
-    name: "Sugrob",
-    platforms: [.macOS(.v14), .iOS(.v17)],
-    products: [.executable(name: "Sugrob", targets: ["Sugrob"]),
-               .library(name: "SnowCore", targets: ["SnowCore"])],
+    name: "Zaokonye",
+    platforms: [.macOS(.v14)],
+    products: [.executable(name: "Zaokonye", targets: ["Zaokonye"])],
     targets: [
         .target(name: "SnowCore"),
-        .executableTarget(name: "Sugrob", dependencies: ["SnowCore"],
-                          resources: [.copy("Resources/Snow.metal")]),
-        .executableTarget(name: "SnowCoreChecks", dependencies: ["SnowCore"], path: "Tests/SnowCoreChecks")
+        // Snow.metal is copied into the app by scripts/build.sh and compiled at launch. It is not a SwiftPM
+        // resource: the generated accessor would bake the builder's absolute folder path into the binary.
+        .executableTarget(name: "Zaokonye", dependencies: ["SnowCore"], exclude: ["Resources"]),
+        // Physics checks without XCTest: they run with Command Line Tools alone.
+        .executableTarget(name: "SnowCoreChecks", dependencies: ["SnowCore"], path: "Tests/SnowCoreChecks"),
+        .testTarget(name: "ZaokonyeTests", dependencies: ["Zaokonye", "SnowCore"])
     ]
 )

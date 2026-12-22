@@ -1,6 +1,6 @@
 import AppKit
 
-// App icon for «Сугроб»: a glass snowflake on a night-indigo squircle,
+// App icon for Zaokonye: a glass snowflake on a night-indigo squircle,
 // with a snow cap lying on the top edge of the icon itself.
 
 let output = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("AppIcon.iconset")

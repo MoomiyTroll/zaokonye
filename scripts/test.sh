@@ -1,8 +1,10 @@
 #!/bin/bash
+# Physics checks need only Command Line Tools; the app tests need XCTest, which ships with Xcode.
 set -euo pipefail
-PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$PROJECT_DIR"
-export CLANG_MODULE_CACHE_PATH="$PROJECT_DIR/.build/module-cache"
-export SWIFT_MODULECACHE_PATH="$PROJECT_DIR/.build/module-cache"
-mkdir -p "$CLANG_MODULE_CACHE_PATH"
-swift run --configuration release -debug-info-format none --disable-sandbox --cache-path "$PROJECT_DIR/.build/cache" --config-path "$PROJECT_DIR/.build/config" --security-path "$PROJECT_DIR/.build/security" SnowCoreChecks "$@"
+cd "$(dirname "$0")/.."
+swift run --configuration release -debug-info-format none SnowCoreChecks "$@"
+if xcrun --find xctest >/dev/null 2>&1; then
+    swift test
+else
+    echo "Xcode not found: app tests skipped."
+fi

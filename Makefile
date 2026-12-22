@@ -13,4 +13,4 @@ test:
 	bash scripts/test.sh
 
 diagnostics: build
-	build/Sugrob.app/Contents/MacOS/Sugrob --diagnostics --render-preview build/snow-preview.png
+	build/Zaokonye.app/Contents/MacOS/Zaokonye --diagnostics --render-preview build/preview.png
