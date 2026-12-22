@@ -81,7 +81,7 @@ Drawing stops while paused and under a full-screen app. During calls and below 2
 - Not notarized by Apple, so the first launch takes one more step.
 - Snowballs do not fly from one display to another.
 - Windows of unusual shape are treated as rectangles.
-- The Intel build is compiled and checked automatically, but nobody has run it on a real Intel Mac yet. If you do, [tell us how it went](https://github.com/MoomiyTroll/zaokonye/issues).
+- The archive includes an Intel build, but nobody has run it on a real Intel Mac yet. If you do, [tell us how it went](https://github.com/MoomiyTroll/zaokonye/issues).
 
 ## Build from source
 
