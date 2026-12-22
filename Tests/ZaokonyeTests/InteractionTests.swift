@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import ScreenCaptureKit
 import SnowCore
 import SwiftUI
 import XCTest
@@ -137,6 +138,45 @@ final class InteractionTests: XCTestCase {
         XCTAssertTrue(writer.finish())
         let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
         XCTAssertEqual(CGImageSourceGetCount(source), 5)
+    }
+
+    func testGIFSurvivesMoreFramesThanPlanned() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("zaokonye-\(UUID().uuidString).gif")
+        defer { if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: url) } }
+        let writer = try XCTUnwrap(GIFWriter(url: url, expectedFrames: 5))
+        for i in 0..<30 { writer.add(picture(40, 30, shade: CGFloat(i) / 30), delay: 0.07) }
+        XCTAssertTrue(writer.finish())
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(source), 10)
+    }
+
+    /// Records a small window of the test itself. Needs Screen Recording access: ZAOKONYE_CAPTURE=1 swift test
+    func testRecorderWritesALiveGIF() async throws {
+        guard ProcessInfo.processInfo.environment["ZAOKONYE_CAPTURE"] != nil else { throw XCTSkip("Needs Screen Recording access") }
+        _ = NSApplication.shared
+        let window = NSPanel(contentRect: NSRect(x: 200, y: 200, width: 320, height: 200), styleMask: [.titled, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.backgroundColor = .systemBlue
+        window.orderFrontRegardless()
+        defer { window.close() }
+        let blink = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated { window.backgroundColor = window.backgroundColor == .systemBlue ? .systemGreen : .systemBlue }
+        }
+        defer { blink.invalidate() }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let shared = try XCTUnwrap(content.windows.first { $0.windowID == CGWindowID(window.windowNumber) })
+        let configuration = SCStreamConfiguration()
+        configuration.width = 320; configuration.height = 200
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 12)
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("zaokonye-\(UUID().uuidString).gif")
+        defer { if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: url) } }
+        let recorder = GIFRecorder(writer: try XCTUnwrap(GIFWriter(url: url, expectedFrames: 24)), seconds: 2)
+        let frames = try await recorder.record(filter: SCContentFilter(desktopIndependentWindow: shared), configuration: configuration)
+        XCTAssertGreaterThan(frames, 8)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(source), frames)
     }
 
     func testCaptureKeepsTheSnowOverlayInTheFrame() throws {

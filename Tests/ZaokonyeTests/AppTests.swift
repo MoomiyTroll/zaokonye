@@ -136,6 +136,18 @@ final class AppTests: XCTestCase {
         }
     }
 
+    // MARK: Fullscreen
+
+    @MainActor func testFullscreenWindowIsRecognisedBelowTheNotch() {
+        let screen = CGRect(x: 0, y: 0, width: 1710, height: 1112)
+        let belowNotch = CGRect(x: 0, y: 39, width: 1710, height: 1073)
+        XCTAssertTrue(ContextWatcher.covers(screen, screen: screen, notch: 0, backdrop: false))
+        XCTAssertTrue(ContextWatcher.covers(belowNotch, screen: screen, notch: 38, backdrop: true))
+        XCTAssertFalse(ContextWatcher.covers(belowNotch, screen: screen, notch: 38, backdrop: false), "A stretched window keeps its snow")
+        XCTAssertFalse(ContextWatcher.covers(CGRect(x: 0, y: 39, width: 855, height: 1073), screen: screen, notch: 38, backdrop: true))
+        XCTAssertFalse(ContextWatcher.covers(CGRect(x: 0, y: 39, width: 1710, height: 32), screen: screen, notch: 38, backdrop: true))
+    }
+
     // MARK: Garlands
 
     func testGarlandsKeepWindowButtonsFree() {

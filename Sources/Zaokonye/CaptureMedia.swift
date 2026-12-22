@@ -9,10 +9,14 @@ final class GIFWriter {
     private let destination: CGImageDestination
     private(set) var frameCount = 0
     let url: URL
+    private let capacity: Int
 
     init?(url: URL, expectedFrames: Int) {
+        // ImageIO drops the whole file when more frames arrive than were declared; fewer are fine.
+        // With snow the screen changes all the time, so a frame or two over the plan is the usual case.
+        capacity = max(1, expectedFrames) * 2
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString,
-                                                                max(1, expectedFrames), nil) else { return nil }
+                                                                capacity, nil) else { return nil }
         self.destination = destination
         self.url = url
         let properties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary
@@ -21,6 +25,7 @@ final class GIFWriter {
 
     /// `delay` — сколько секунд показывать кадр. GIF хранит сотые доли, меньше 0,02 браузеры не уважают.
     func add(_ image: CGImage, delay: Double) {
+        guard frameCount < capacity else { return }
         let seconds = min(1, max(0.02, delay))
         let properties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: seconds,
                                                           kCGImagePropertyGIFUnclampedDelayTime: seconds]] as CFDictionary

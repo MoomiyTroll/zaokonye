@@ -199,22 +199,42 @@ final class ContextWatcher {
         guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ownPID,
               let primary = NSScreen.screens.first else { return [] }
         // Рамки CGWindow — от левого верхнего угла главного экрана, у NSScreen — от левого нижнего.
-        let screens = NSScreen.screens.map { screen -> (CGDirectDisplayID, CGRect) in
+        let screens = NSScreen.screens.map { screen -> (id: CGDirectDisplayID, rect: CGRect, notch: CGFloat) in
             let frame = screen.frame
             return (Self.displayID(of: screen),
-                    CGRect(x: frame.minX, y: primary.frame.maxY - frame.maxY, width: frame.width, height: frame.height))
+                    CGRect(x: frame.minX, y: primary.frame.maxY - frame.maxY, width: frame.width, height: frame.height),
+                    screen.safeAreaInsets.top)
         }
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        let dockPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+        // Desktop elements are needed too: the Dock puts a backdrop behind a fullscreen window.
+        let options: CGWindowListOption = [.optionOnScreenOnly]
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
-        var covered: Set<CGDirectDisplayID> = []
+        var bounds: [CGRect] = [], backdrops: [CGRect] = []
         for info in list {
-            guard (info[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == app.processIdentifier,
-                  (info[kCGWindowLayer as String] as? Int) == 0,
-                  let boundsDictionary = info[kCGWindowBounds as String] as? NSDictionary,
-                  let bounds = CGRect(dictionaryRepresentation: boundsDictionary as CFDictionary) else { continue }
-            for (id, rect) in screens where Self.matches(bounds, rect) { covered.insert(id) }
+            guard let pid = (info[kCGWindowOwnerPID as String] as? Int).map(pid_t.init), let layer = info[kCGWindowLayer as String] as? Int,
+                  (pid == app.processIdentifier && layer == 0) || (pid == dockPID && layer == Self.backdropLayer),
+                  let dictionary = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: dictionary as CFDictionary) else { continue }
+            if layer == 0 { bounds.append(rect) } else { backdrops.append(rect) }
         }
+        let covered = Set(screens.filter { screen in
+            let backdrop = backdrops.contains { Self.matches($0, screen.rect) }
+            return bounds.contains { Self.covers($0, screen: screen.rect, notch: screen.notch, backdrop: backdrop) }
+        }.map(\.id))
         return covered
+    }
+
+    /// The Dock's backdrop behind a fullscreen window lies just above the wallpaper.
+    private static let backdropLayer = Int(CGWindowLevelForKey(.desktopWindow)) + 1
+
+    /// A fullscreen window takes the whole display or, on a Mac with a notch, everything below the notch.
+    /// A window merely stretched between the menu bar and a hidden Dock looks the same, but has no backdrop.
+    static func covers(_ window: CGRect, screen: CGRect, notch: CGFloat, backdrop: Bool) -> Bool {
+        if matches(window, screen) { return true }
+        guard notch > 0, backdrop else { return false }
+        let top = window.minY - screen.minY
+        return top > 0 && top <= notch + 2 && abs(window.minX - screen.minX) <= 1 &&
+            abs(window.width - screen.width) <= 1 && abs(window.maxY - screen.maxY) <= 1
     }
 
     static func displayID(of screen: NSScreen) -> CGDirectDisplayID {
