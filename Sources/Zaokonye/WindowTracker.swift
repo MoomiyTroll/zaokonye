@@ -11,14 +11,19 @@ struct DesktopSnapshot {
     var windowCount: Int { windows.count }
 }
 
+@MainActor
 enum WindowTracker {
+    /// Process → what it is. Asking LaunchServices about every window owner on each read cost more than the
+    /// read itself. Entries live while the process has windows on screen, so a reused PID is looked up again.
+    private static var ownerKinds: [Int32: WindowOwnerKind] = [:]
+
     static func snapshot() -> DesktopSnapshot {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return DesktopSnapshot(windows: [])
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let ownBundleID = Bundle.main.bundleIdentifier ?? "io.github.moomiytroll.zaokonye"
-        var ownerKinds: [Int32: WindowOwnerKind] = [:]
+        var seen: Set<Int32> = []
         let candidates = list.compactMap { info -> WindowCandidate? in
             guard let id = info[kCGWindowNumber as String] as? UInt32,
                   let pid = info[kCGWindowOwnerPID as String] as? Int32,
@@ -26,6 +31,7 @@ enum WindowTracker {
                   let bounds = info[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
             let owner = info[kCGWindowOwnerName as String] as? String ?? ""
+            seen.insert(pid)
             let kind: WindowOwnerKind
             if let cached = ownerKinds[pid] {
                 kind = cached
@@ -50,6 +56,7 @@ enum WindowTracker {
                                    rect: Rect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height),
                                    layer: layer, alpha: info[kCGWindowAlpha as String] as? Double ?? 1, owner: kind)
         }
+        if ownerKinds.count > seen.count { ownerKinds = ownerKinds.filter { seen.contains($0.key) } }
         let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
         let displays = NSScreen.screens.map { screen in
             Rect(x: screen.frame.minX, y: primaryTop - screen.frame.maxY,

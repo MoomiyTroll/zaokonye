@@ -222,13 +222,13 @@ final class DesktopOverlay {
         occlusionObserver = nil
     }
 
-    /// Calm snowfall at 30 fps (20 in energy saving), the display rate (60 on battery) while something moves.
+    /// Calm snowfall at 24 fps (20 in energy saving), the display rate (60 on battery) while something moves.
     private func refreshPacing(now: CFTimeInterval) {
         if now - lastPowerCheck > 30 || lastPowerCheck == 0 {
             lastPowerCheck = now
             onBattery = Self.runningOnBattery()
         }
-        renderer.calmFramesPerSecond = settings.economyActive ? 20 : 30
+        renderer.calmFramesPerSecond = settings.economyActive ? 20 : 24
         let display = max(60, min(120, screen.maximumFramesPerSecond))
         renderer.fastFramesPerSecond = onBattery || settings.economyActive ? 60 : display
     }
