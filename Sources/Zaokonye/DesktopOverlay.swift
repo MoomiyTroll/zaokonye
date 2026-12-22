@@ -92,7 +92,7 @@ final class DesktopOverlay {
         let window = OverlayPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                                   backing: .buffered, defer: false)
         self.window = window
-        window.title = "Zaokonye Snow Overlay"
+        window.title = overlayWindowTitle   // photo and GIF find the snow by this name
         window.isOpaque = false; window.backgroundColor = .clear
         window.hasShadow = false; window.ignoresMouseEvents = true
         window.hidesOnDeactivate = false; window.isFloatingPanel = true

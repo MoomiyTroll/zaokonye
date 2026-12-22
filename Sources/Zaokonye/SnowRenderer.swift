@@ -20,11 +20,11 @@ final class MetalContext {
     /// The mesh pipeline (kept for callers that draw plain triangle lists).
     var pipeline: MTLRenderPipelineState { pipelines.mesh }
 
-    init() throws {
+    init(shader: URL? = MetalContext.shaderURL()) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw RenderFailure.unavailable }
         guard let queue = device.makeCommandQueue() else { throw RenderFailure.pipeline }
         self.device = device; self.queue = queue
-        guard let url = Self.shaderURL() else { throw RenderFailure.missingShader }
+        guard let url = shader else { throw RenderFailure.missingShader }
         let source = try String(contentsOf: url, encoding: .utf8)
         pipelines = try SnowPipelines(device: device, source: source)
     }

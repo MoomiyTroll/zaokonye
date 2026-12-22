@@ -19,7 +19,7 @@ enum CaptureFailure: LocalizedError {
 }
 
 /// Заголовок окна снега из DesktopOverlay.
-private let overlayWindowTitle = "Zaokonye Snow Overlay"
+let overlayWindowTitle = "Zaokonye Snow Overlay"
 
 /// Снимок и гифка экрана вместе со снегом через ScreenCaptureKit.
 @MainActor

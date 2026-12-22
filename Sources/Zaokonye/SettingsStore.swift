@@ -199,15 +199,13 @@ final class SettingsStore: ObservableObject {
     func setLoginEnabled(_ enabled: Bool) {
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            L10n.isRussian = L10n.resolve(preferences.language)
-        loginEnabled = SMAppService.mainApp.status == .enabled
+            loginEnabled = SMAppService.mainApp.status == .enabled
             if enabled, SMAppService.mainApp.status == .requiresApproval {
                 errorMessage = T("Разрешите Заоконье в Настройки системы → Основные → Объекты входа.", "Allow Zaokonye in System Settings → General → Login Items.")
             }
         } catch {
             errorMessage = T("Автозапуск: \(error.localizedDescription)", "Open at login: \(error.localizedDescription)")
-            L10n.isRussian = L10n.resolve(preferences.language)
-        loginEnabled = SMAppService.mainApp.status == .enabled
+            loginEnabled = SMAppService.mainApp.status == .enabled
         }
     }
 }
