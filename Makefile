@@ -1,4 +1,4 @@
-.PHONY: build universal run test diagnostics
+.PHONY: build universal run test pictures
 
 build:
 	bash scripts/build.sh
@@ -12,5 +12,6 @@ run:
 test:
 	bash scripts/test.sh
 
-diagnostics: build
-	build/Zaokonye.app/Contents/MacOS/Zaokonye --diagnostics --render-preview build/preview.png
+# README pictures into docs/assets (the GIF needs ffmpeg)
+pictures: build
+	bash scripts/pictures.sh
