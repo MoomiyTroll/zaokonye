@@ -73,7 +73,7 @@ enum DemoScenes {
         for scene in Scene.allCases {
             let stage = Stage(scene, context: context)
             if scene == .winter { stage.advance(1.4) }
-            if scene == .newyear { stage.salute = true; stage.advance(3.4) }
+            if scene == .newyear { stage.salute = true; try stage.play(3.2, target) }
             try write(stage.picture(target), to: folder.appendingPathComponent("\(scene.rawValue).png"))
         }
     }
@@ -86,7 +86,7 @@ enum DemoScenes {
         var last: CGImage?
         for (scene, seconds) in parts {
             let stage = Stage(scene, context: context)
-            if scene == .newyear { stage.salute = true; stage.advance(1.6) }
+            if scene == .newyear { stage.salute = true; try stage.play(1.4, target) }
             var current: CGImage?
             for k in 0..<Int(seconds * fps) {
                 let time = Double(k) / fps
@@ -100,6 +100,7 @@ enum DemoScenes {
                 if scene == .winter {
                     // The shake needs the window's position at every simulation step, not once per picture.
                     for step in 0..<4 { stage.shake(time - 1.1 + Double(step) / 60); stage.advance(1.0 / 60) }
+                } else if scene == .newyear { try stage.play(1 / fps, target)
                 } else { stage.advance(1 / fps) }
             }
             last = current
@@ -160,6 +161,11 @@ enum DemoScenes {
 
         func advance(_ seconds: Double) {
             for _ in 0..<max(1, Int((seconds * 60).rounded())) { world.update(delta: 1.0 / 60) }
+        }
+
+        /// Advances with rendered frames: the fireworks live in a render pass and move only when it draws.
+        func play(_ seconds: Double, _ target: OffscreenTarget) throws {
+            for _ in 0..<max(1, Int((seconds * 30).rounded())) { advance(1.0 / 30); _ = try target.render(frame) }
         }
 
         func picture(_ target: OffscreenTarget) throws -> CGImage {
