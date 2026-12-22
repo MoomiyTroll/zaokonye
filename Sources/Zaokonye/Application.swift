@@ -683,6 +683,11 @@ struct ZaokonyeMain {
                 try FestiveDiagnostics.render(arguments: arguments, context: context, to: URL(fileURLWithPath: arguments[i + 1]))
                 return
             }
+            if let i = arguments.firstIndex(of: "--demo"), arguments.indices.contains(i + 1) {
+                L10n.isRussian = !arguments.contains("--english")
+                try DemoScenes.run(arguments: arguments, context: context, folder: URL(fileURLWithPath: arguments[i + 1]))
+                return
+            }
             if arguments.contains("--bench") {
                 let data = try JSONSerialization.data(withJSONObject: Benchmark.run(arguments: arguments, context: context),
                                                       options: [.prettyPrinted, .sortedKeys])
