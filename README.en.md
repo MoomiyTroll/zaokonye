@@ -9,7 +9,7 @@
 macOS 14 or later · Apple Silicon and Intel · free · <a href="README.md">Русский</a>
 </p>
 
-*Zaokonye* (за-О-конь-е) is Russian for “what lies outside the window”.
+*Zaokonye* is Russian for “what lies outside the window”.
 
 ## Outside the window
 
